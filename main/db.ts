@@ -555,11 +555,25 @@ function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
+import {
+  readAllTenantSettingsMap,
+  readTenantSettingRecord,
+  readTenantSettingValue,
+  writeTenantSettings,
+} from './services/cafe-settings-store';
+
 export function getSettingValue(key: string): string | null {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-    | { value: string | null }
-    | undefined;
-  return row?.value ?? null;
+  return readTenantSettingValue(db, key);
+}
+
+export function getSettingRecord(
+  key: string,
+): { key: string; value: string; updated_at: string | null } | undefined {
+  return readTenantSettingRecord(db, key);
+}
+
+export function getAllSettingsMap(): Record<string, string> {
+  return readAllTenantSettingsMap(db);
 }
 
 /** Resolves the tenant's configured business day start time, holding it to the
@@ -601,13 +615,7 @@ export function getSettingsRevision(): number {
 }
 
 export function upsertSettings(entries: Record<string, string | undefined | null>): void {
-  const stmt = db.prepare(`
-    INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-  `);
-  for (const [key, val] of Object.entries(entries)) {
-    if (val !== undefined) stmt.run(key, val ?? '', now());
-  }
+  writeTenantSettings(db, entries, now());
   settingsRevision += 1;
 }
 
@@ -2634,9 +2642,9 @@ export function isTelemetryEnabled(): boolean {
   return getSettingValue('telemetry_enabled') === 'true';
 }
 
-/** Tier 2 diagnostics consent toggle; separate from anonymous telemetry. */
+/** Tier 2 diagnostics consent toggle; requires explicit opt-in. */
 export function isDiagnosticsConsentEnabled(): boolean {
-  return getSettingValue('diagnostics_consent') !== 'false';
+  return getSettingValue('diagnostics_consent') === 'true';
 }
 
 /** Automatic transmission is separate from capture and is disabled by either diagnostics consent gate. */
@@ -7823,15 +7831,6 @@ export const MIGRATIONS: { version: number; name: string; up: () => void }[] = [
     version: 40,
     name: 'v2_cloud_defaults_and_tax_toggle',
     up: () => {
-      // Seed-written timestamps use SQLite's format without T. An ISO
-      // timestamp means the merchant explicitly changed the setting.
-      db.prepare(`
-        UPDATE settings
-           SET value = '1', updated_at = ?
-         WHERE key = 'cloud_sync_enabled'
-           AND value = '0'
-           AND updated_at NOT LIKE '%T%'
-      `).run(now());
       db.prepare(`DELETE FROM settings WHERE key = 'cloud_pending_store_id'`).run();
       insertSettingIfMissing('taxes_enabled', 'false');
     },
@@ -11514,6 +11513,7 @@ function createSchema(): void {
       entity_id TEXT,
       field_name TEXT NOT NULL,
       value_json TEXT NOT NULL,
+      cafe_id TEXT,
       created_by_user_id TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -11627,6 +11627,7 @@ function createTaxPackSchema(): void {
       entity_id TEXT,
       field_name TEXT NOT NULL,
       value_json TEXT NOT NULL,
+      cafe_id TEXT,
       created_by_user_id TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -11740,11 +11741,11 @@ function seedCloudSyncDefaults(): void {
   const serverUrl = getSettingValue('cloud_server_url');
   if (!serverUrl) upsertSetting('cloud_server_url', DEFAULT_CLOUD_SERVER_URL);
 
-  // Defaults mirror FloAdmin store defaults; actual transmission is gated on api_key.
-  insertSettingIfMissing('cloud_sync_enabled', '1');
+  // Privacy-first defaults: external sync, reports, and command polling require explicit opt-in.
+  insertSettingIfMissing('cloud_sync_enabled', '0');
   insertSettingIfMissing('cloud_orders_enabled', '0');
-  insertSettingIfMissing('cloud_reports_enabled', '1');
-  insertSettingIfMissing('cloud_command_polling_enabled', '1');
+  insertSettingIfMissing('cloud_reports_enabled', '0');
+  insertSettingIfMissing('cloud_command_polling_enabled', '0');
   insertSettingIfMissing('cloud_connected', 'false');
   insertSettingIfMissing('cloud_registration_status', 'unregistered');
 
@@ -11766,8 +11767,11 @@ function seedWhatsAppDefaults(): void {
 }
 
 function seedInstallDefaults(): void {
+  const ts = now();
   const insert = (key: string, value: string) =>
-    db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(key, value);
+    db
+      .prepare('INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)')
+      .run(key, value, ts);
 
   insert('business_name', '');
   insert('business_type', 'restaurant');
@@ -11804,18 +11808,18 @@ function seedInstallDefaults(): void {
   insert('custom_charges', '[]');
   insert('cloud_server_url', DEFAULT_CLOUD_SERVER_URL);
   insert('cloud_connected', 'false');
-  insert('cloud_sync_enabled', '1');
+  insert('cloud_sync_enabled', '0');
   insert('cloud_orders_enabled', '0');
-  insert('cloud_reports_enabled', '1');
-  insert('cloud_command_polling_enabled', '1');
+  insert('cloud_reports_enabled', '0');
+  insert('cloud_command_polling_enabled', '0');
   insert('cloud_registration_status', 'unregistered');
-  insert('anonymous_data_consent', 'true');
-  insert('telemetry_enabled', 'true');
+  insert('anonymous_data_consent', 'false');
+  insert('telemetry_enabled', 'false');
   insert(
     'telemetry_scope',
     'usage_stats,country,app_version,platform,session_duration,feature_usage,error_diagnostics',
   );
-  insert('diagnostics_consent', 'true');
+  insert('diagnostics_consent', 'false');
   insert('kds_enabled', 'true');
   insert('require_kitchen_delivered_before_settlement', 'false');
   insert('server_app_enabled', 'true');

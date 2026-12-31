@@ -3,12 +3,15 @@ import expressRateLimit from 'express-rate-limit';
 import { isAllowedPrivateIp } from '../middleware/security';
 import { randomUUID } from 'crypto';
 import {
+  getAllSettingsMap,
   getDatabase,
+  getSettingRecord,
   getSettingValue,
   invoiceNumberIncludesPeriod,
   now,
   orderNumberIncludesDate,
   parseBackupPaginationQuery,
+  upsertSettings as dbUpsertSettings,
   withTxn,
 } from '../db';
 import {
@@ -141,22 +144,17 @@ const settingsWriteRateLimit = expressRateLimit({
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-function getAllSettings(db: ReturnType<typeof getDatabase>): Record<string, string> {
-  const rows = db.prepare('SELECT key, value FROM settings').all();
-  const s: Record<string, string> = {};
-  for (const row of rows) s[(row as any).key] = (row as any).value;
-  return s;
+function getAllSettings(_db: ReturnType<typeof getDatabase>): Record<string, string> {
+  return getAllSettingsMap();
 }
 
 function upsertSettings(db: ReturnType<typeof getDatabase>, entries: Record<string, any>): void {
-  const stmt = db.prepare(`
-    INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-  `);
+  const normalized: Record<string, string> = {};
+  for (const [key, val] of Object.entries(entries)) {
+    if (val !== undefined) normalized[key] = val === null ? '' : String(val);
+  }
   db.transaction(() => {
-    for (const [key, val] of Object.entries(entries)) {
-      if (val !== undefined) stmt.run(key, val === null ? '' : String(val), now());
-    }
+    dbUpsertSettings(normalized);
   })();
 }
 
@@ -2081,16 +2079,9 @@ router.put(
         throw error;
       }
 
-      const db = getDatabase();
       auditedSettings(
         'charges',
-        () =>
-          db
-            .prepare(`
-            INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-          `)
-            .run(CUSTOM_CHARGES_SETTING_KEY, JSON.stringify(definitions), now()),
+        () => dbUpsertSettings({ [CUSTOM_CHARGES_SETTING_KEY]: JSON.stringify(definitions) }),
         'charges.updated',
       );
 
@@ -2187,9 +2178,7 @@ router.get(
   requireAuthenticatedStaff,
   (_req: Request, res: Response) => {
     try {
-      const setting = getDatabase()
-        .prepare('SELECT * FROM settings WHERE key = ?')
-        .get('auto_lock_minutes');
+      const setting = getSettingRecord('auto_lock_minutes');
       if (setting) return res.json({ setting });
       return res.json({
         setting: {
@@ -2221,12 +2210,7 @@ router.put(
         return res.status(400).json({ error: 'offline_mode must be a boolean' });
       }
       auditedSettings('offline_mode', () =>
-        getDatabase()
-          .prepare(
-            `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-          )
-          .run(OFFLINE_MODE_SETTING, value ? 'true' : 'false', now()),
+        dbUpsertSettings({ [OFFLINE_MODE_SETTING]: value ? 'true' : 'false' }),
       );
       syncPostHogIdentity();
       if (value) {
@@ -2256,9 +2240,7 @@ router.get(
   requireAnyPermission('settings.view', 'payments.take', 'orders.create', 'bills.read'),
   (_req: Request, res: Response) => {
     try {
-      const setting = getDatabase()
-        .prepare('SELECT * FROM settings WHERE key = ?')
-        .get('card_transaction_id_required');
+      const setting = getSettingRecord('card_transaction_id_required');
       if (setting) return res.json({ setting });
       return res.json({
         setting: {
@@ -2716,7 +2698,7 @@ router.get(
       }
       const key = String(req.params.key);
       const db = getDatabase();
-      const setting = db.prepare('SELECT * FROM settings WHERE key = ?').get(key);
+      const setting = getSettingRecord(key);
       if (!setting) {
         const defaultValue = OPTIONAL_SETTING_DEFAULTS[key];
         if (defaultValue !== undefined) {
@@ -2887,29 +2869,18 @@ router.put(
           }
         }
 
-        const saveSetting = db.prepare(`
-      INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-    `);
         if (diagnosticsChoice) {
           const changeId = randomUUID();
           db.transaction(() => {
-            saveSetting.run(req.params.key, valueToPersist as string, now());
-            db.prepare(`
-          INSERT INTO settings (key, value, updated_at) VALUES ('diagnostics_settings_explicit', 'true', ?)
-          ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
-        `).run(now());
-            db.prepare(`
-          INSERT INTO settings (key, value, updated_at) VALUES ('diagnostics_consent_sync_pending', 'true', ?)
-          ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
-        `).run(now());
-            db.prepare(`
-          INSERT INTO settings (key, value, updated_at) VALUES ('diagnostics_consent_change_id', ?, ?)
-          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-        `).run(changeId, now());
+            dbUpsertSettings({
+              [String(req.params.key)]: valueToPersist as string,
+              diagnostics_settings_explicit: 'true',
+              diagnostics_consent_sync_pending: 'true',
+              diagnostics_consent_change_id: changeId,
+            });
           })();
         } else {
-          saveSetting.run(req.params.key, valueToPersist as string, now());
+          dbUpsertSettings({ [String(req.params.key)]: valueToPersist as string });
         }
 
         // Sync legacy anonymous_data_consent mirror with canonical telemetry_enabled.

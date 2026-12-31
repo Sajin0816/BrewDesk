@@ -1101,10 +1101,11 @@ export function validateCategoryId(
   if (typeof categoryId !== 'string') return 'category_id must be a string or null';
   const normalizedCategoryId = categoryId.trim();
   if (!normalizedCategoryId) return null;
+  const cafeId = cafeIdOrNull();
   const selectCategory = db.prepare(
-    'SELECT id, is_active, parent_id FROM categories WHERE id = ? AND deleted_at IS NULL',
+    `SELECT id, is_active, parent_id FROM categories WHERE id = ? AND deleted_at IS NULL${cafeId ? ' AND cafe_id = ?' : ''}`,
   );
-  const category = selectCategory.get(normalizedCategoryId) as
+  const category = (cafeId ? selectCategory.get(normalizedCategoryId, cafeId) : selectCategory.get(normalizedCategoryId)) as
     | { id: string; is_active: number | boolean; parent_id: string | null }
     | undefined;
   if (!category) return 'Category not found or inactive';
@@ -1114,7 +1115,9 @@ export function validateCategoryId(
   let nextParentId = category.parent_id ? category.parent_id.trim() || null : null;
   while (nextParentId && !seen.has(nextParentId)) {
     seen.add(nextParentId);
-    const ancestor = selectCategory.get(nextParentId) as
+    const ancestor = (cafeId
+      ? selectCategory.get(nextParentId, cafeId)
+      : selectCategory.get(nextParentId)) as
       | { id: string; is_active: number | boolean; parent_id: string | null }
       | undefined;
     if (!ancestor || !ancestor.is_active) return 'Category not found or inactive';
@@ -1146,10 +1149,15 @@ function validateAddonGroupIds(
     return { ids: [] };
   }
 
+  const cafeId = cafeIdOrNull();
   const placeholders = uniqueIds.map(() => '?').join(',');
-  const activeRows = db
-    .prepare(`SELECT id FROM addon_groups WHERE is_active = 1 AND id IN (${placeholders})`)
-    .all(...uniqueIds) as Array<{ id: string }>;
+  const activeRows = (cafeId
+    ? db
+        .prepare(`SELECT id FROM addon_groups WHERE is_active = 1 AND cafe_id = ? AND id IN (${placeholders})`)
+        .all(cafeId, ...uniqueIds)
+    : db
+        .prepare(`SELECT id FROM addon_groups WHERE is_active = 1 AND id IN (${placeholders})`)
+        .all(...uniqueIds)) as Array<{ id: string }>;
   const activeIds = new Set(activeRows.map((row) => row.id));
   const retainedRows = productId
     ? (db
@@ -1258,9 +1266,11 @@ router.get(
   asyncHandler(async (req: Request, res: Response) => {
     try {
       const db = getDatabase();
-      const row = db
-        .prepare('SELECT image_url FROM products WHERE id = ? AND deleted_at IS NULL')
-        .get(req.params.id) as any;
+      const cafeId = cafeIdOrNull();
+      const sql = cafeId
+        ? 'SELECT image_url FROM products WHERE id = ? AND cafe_id = ? AND deleted_at IS NULL'
+        : 'SELECT image_url FROM products WHERE id = ? AND deleted_at IS NULL';
+      const row = (cafeId ? db.prepare(sql).get(req.params.id, cafeId) : db.prepare(sql).get(req.params.id)) as any;
 
       if (!row || !row.image_url) {
         return res.status(404).json({ error: 'No image' });

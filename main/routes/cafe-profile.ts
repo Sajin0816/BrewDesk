@@ -20,7 +20,14 @@ const router = Router();
 
 router.get(
   '/profile',
-  requireAnyPermission('settings.view', 'dashboard.view'),
+  requireAnyPermission(
+    'settings.view',
+    'dashboard.view',
+    'orders.read',
+    'kitchen.use',
+    'server-app.use',
+    'pos.use',
+  ),
   asyncHandler(async (_req: Request, res: Response) => {
     const cafeId = requireTenantCafeId();
     const cafe = getDatabase().prepare('SELECT * FROM cafes WHERE id = ?').get(cafeId) as

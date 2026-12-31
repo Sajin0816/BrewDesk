@@ -85,6 +85,7 @@ import { isDemoMode } from '../demo/runtime';
 import { routeItemsToStations } from '../services/station-routing';
 import { kotStationsHandler, prepareKotReprint } from '../services/kot-reprint';
 import { dispatchKitchenTicket, holdKotRetry } from '../services/kot-failures';
+import { cafeIdOrNull } from '../services/tenant-context';
 
 type KotResult = Awaited<ReturnType<typeof printKOTDetailed>>;
 
@@ -322,7 +323,8 @@ router.get(
       const userId = String((req as Request & { user?: { userId?: string } }).user?.userId || '');
       const canManagePrinters = hasPermission(userId, 'printers.manage');
       if (canManagePrinters) {
-        const printers = db.prepare('SELECT * FROM printers ORDER BY is_default DESC, name').all();
+        const cafeId = cafeIdOrNull();
+        const printers = db.prepare(`SELECT * FROM printers${cafeId ? ' WHERE cafe_id = ?' : ''} ORDER BY is_default DESC, name`).all(...(cafeId ? [cafeId] : []));
         res.json({ printers: printers.map(printerShape) });
         return;
       }
@@ -445,27 +447,15 @@ router.post('/', requirePermission('printers.manage'), (req: Request, res: Respo
         : null;
 
     db.transaction(() => {
-      const existingPrinters = db.prepare('SELECT COUNT(*) as count FROM printers').get() as any;
+      const cafeId = cafeIdOrNull();
+      const existingPrinters = db.prepare(`SELECT COUNT(*) as count FROM printers${cafeId ? ' WHERE cafe_id = ?' : ''}`).get(...(cafeId ? [cafeId] : [])) as any;
       const isFirstPrinter = existingPrinters?.count === 0;
       const shouldBeDefault = Boolean(is_default) || isFirstPrinter;
-      if (shouldBeDefault) db.prepare('UPDATE printers SET is_default = 0').run();
+      if (shouldBeDefault) db.prepare(`UPDATE printers SET is_default = 0${cafeId ? ' WHERE cafe_id = ?' : ''}`).run(...(cafeId ? [cafeId] : []));
       db.prepare(`
-        INSERT INTO printers (id, name, connection_type, ip_address, port, paper_width, text_size, profile_id, is_default, cash_drawer_pulse_enabled, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        id,
-        name,
-        connection_type,
-        normalizedIp,
-        port ?? 9100,
-        resolvedPaperWidth,
-        text_size ?? 'normal',
-        persistedProfileId,
-        shouldBeDefault ? 1 : 0,
-        cash_drawer_pulse_enabled === true ? 1 : 0,
-        now(),
-        now(),
-      );
+        INSERT INTO printers (id, name, connection_type, ip_address, port, paper_width, text_size, profile_id, is_default, cash_drawer_pulse_enabled, cafe_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, name, connection_type, normalizedIp, port ?? 9100, resolvedPaperWidth, text_size ?? 'normal', persistedProfileId, shouldBeDefault ? 1 : 0, cash_drawer_pulse_enabled === true ? 1 : 0, cafeId, now(), now());
       ensureDefaultPrinter(db);
       recordAudit({
         action: 'printer.created',

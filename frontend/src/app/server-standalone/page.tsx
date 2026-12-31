@@ -1,15 +1,11 @@
 'use client';
 
-import axios, { AxiosInstance } from 'axios';
+import axios from 'axios';
 import toast from 'react-hot-toast';
 import {
   ArrowRightLeft,
-  Bell,
-  CheckCircle2,
   ChefHat,
-  Circle,
   Delete,
-  Flame,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -29,13 +25,12 @@ import { Button } from '@/components/ui/button';
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parsePhone } from '@/lib/phone';
 import { useSyncServerLanguage } from '@/lib/i18n';
-import { useTranslations, type AppConfig } from 'use-intl';
+import { useTranslations } from 'use-intl';
 import { Ltr } from '@/components/layout/Ltr';
 import { toastApiError } from '@/lib/api-error';
 import { parseLoginFailure } from '@/lib/login-errors';
 import { formatCurrencyForTenant } from '@/lib/countries';
 import { createPaymentIdempotencyKey } from '@/lib/payment-idempotency';
-import { formatItemHeading } from '@/lib/printer/item-heading';
 import { generateCartItemId } from '@/lib/cart-identity';
 import { productNeedsCustomizer, scannedVariantNeedsCustomizer } from '@/lib/product-variants';
 import AddonModal from '@/components/pos/AddonModal';
@@ -58,12 +53,14 @@ import { cartItemToOrderItem } from '@/lib/cart-order-item';
 import { SoundAlertCenter } from '@/components/sound/SoundAlertCenter';
 import ServerWaitingCars from '@/components/drive-through/ServerWaitingCars';
 import { soundTransport } from '@/lib/sound/client';
-import { buildCafeAccentVars, useCafeThemeBranding } from '@/lib/cafe-theme';
+import { buildCafeAccentVars, useCafeIdentity } from '@/lib/cafe-theme';
+import { ServerOverviewBar } from '@/components/server/ServerOverviewBar';
+import { KitchenOrderTrackingPanel, type TrackingOrder } from '@/components/server/KitchenOrderTrackingPanel';
+import { ServerNotificationsBanner } from '@/components/server/ServerNotificationsBanner';
+import { CurrentTicketKitchenSection } from '@/components/server/CurrentTicketKitchenSection';
+import { useServerOrderTracking } from '@/components/server/useServerOrderTracking';
 import { TOKEN_KEY, createApi, type ServerAppInfo } from '@/lib/server-app-client';
-import {
-  ServerAppMissedTickets,
-  ServerAppReprintButton,
-} from '@/components/orders/CompanionTicketReprint';
+import { ServerAppMissedTickets } from '@/components/orders/CompanionTicketReprint';
 
 type User = {
   id: string;
@@ -99,41 +96,6 @@ type Order = {
   customer?: { id: string; name: string; phone?: string } | null;
 };
 type DraftLine = CartItem;
-type ServerAppKey = keyof AppConfig['Messages']['serverApp'];
-
-function itemStatusIcon(status: string, t: (key: ServerAppKey) => string) {
-  if (status === 'preparing')
-    return (
-      <Flame
-        size={15}
-        className="text-orange-500 dark:text-orange-400"
-        aria-label={t('statusPreparing')}
-      />
-    );
-  if (status === 'ready')
-    return (
-      <Bell
-        size={15}
-        className="text-emerald-600 dark:text-emerald-400"
-        aria-label={t('statusReady')}
-      />
-    );
-  if (status === 'served')
-    return (
-      <CheckCircle2
-        size={15}
-        className="text-blue-600 dark:text-blue-400"
-        aria-label={t('statusServed')}
-      />
-    );
-  return (
-    <Circle
-      size={15}
-      className="text-gray-400 dark:text-gray-500"
-      aria-label={t('statusWaiting')}
-    />
-  );
-}
 
 function money(value: number | string, regional: ServerAppInfo | null) {
   return formatCurrencyForTenant(
@@ -170,7 +132,8 @@ function sendAttemptSignature(
 export default function ServerStandalonePage() {
   // Syncs tenant language preference from /api/server-app/info.
   useSyncServerLanguage('/api/server-app/info');
-  const cafeBranding = useCafeThemeBranding();
+  const cafeIdentity = useCafeIdentity();
+  const cafeBranding = cafeIdentity?.branding ?? null;
   const cafeThemeStyle = buildCafeAccentVars(cafeBranding);
   const t = useTranslations('serverApp');
   const tAuth = useTranslations('auth');
@@ -225,6 +188,7 @@ export default function ServerStandalonePage() {
   const [moveTableModalOpen, setMoveTableModalOpen] = useState(false);
   const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [currentOrder, setCurrentOrder] = useState<Order | null>(null);
+  const [workspaceMode, setWorkspaceMode] = useState<'pos' | 'tracking'>('pos');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerMatch, setCustomerMatch] = useState<{
@@ -750,10 +714,33 @@ export default function ServerStandalonePage() {
     setSelectedTableId(tableId);
   }
 
+  const handleSelectedOrderUpdated = useCallback((order: TrackingOrder) => {
+    setCurrentOrder(order as Order);
+  }, []);
+  const handleReloadCurrentTableOrder = useCallback(async () => {
+    if (selectedTableIdRef.current) await loadOrder(selectedTableIdRef.current);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const {
+    activeOrders,
+    servingItemId,
+    serverAlerts,
+    loadTrackingOrders,
+    handleMarkItemServed,
+    dismissAlert,
+  } = useServerOrderTracking({
+    api,
+    userId,
+    sendInFlightRef,
+    selectedTableIdRef,
+    onSelectedOrderUpdated: handleSelectedOrderUpdated,
+    onReloadCurrentTableOrder: handleReloadCurrentTableOrder,
+  });
+
   function handleRefresh() {
     if (sendInFlightRef.current) return;
     const tableId = selectedTableIdRef.current;
-    Promise.all([loadUser(), loadAll(), tableId ? loadOrder(tableId) : Promise.resolve()]).catch(
+    Promise.all([loadUser(), loadAll(), loadTrackingOrders(), tableId ? loadOrder(tableId) : Promise.resolve()]).catch(
       () => toast.error(t('refreshFailed')),
     );
   }
@@ -1681,25 +1668,14 @@ export default function ServerStandalonePage() {
       )}
 
       {currentOrder?.items && currentOrder.items.length > 0 && (
-        <div className="mt-4 border-t border-border pt-3">
-          <p className="mb-2 text-xs font-semibold uppercase text-muted-foreground">
-            {t('kitchen')}
-          </p>
-          <div className="space-y-2">
-            {currentOrder.items.map((item) => (
-              <div key={item.id} className="flex items-center gap-2 text-sm">
-                {itemStatusIcon(item.status, t)}
-                <span className="min-w-0 flex-1 truncate">
-                  <Ltr>{item.quantity}</Ltr> x{' '}
-                  {formatItemHeading(item.product_name, item.variant_selection)}
-                </span>
-              </div>
-            ))}
-          </div>
-          {api && canReprint && (
-            <ServerAppReprintButton key={currentOrder.id} client={api} orderId={currentOrder.id} />
-          )}
-        </div>
+        <CurrentTicketKitchenSection
+          orderId={currentOrder.id}
+          items={currentOrder.items}
+          api={api}
+          canReprint={canReprint}
+          servingItemId={servingItemId}
+          onMarkItemServed={(id) => void handleMarkItemServed(id)}
+        />
       )}
 
       <div className="mt-4 border-t border-border pt-3">
@@ -1823,28 +1799,19 @@ export default function ServerStandalonePage() {
       {soundClient && <SoundAlertCenter key={user.id} surface="pos" transport={soundClient} />}
       <header className="sticky top-0 z-20 border-b border-border bg-card/95 px-3 py-2 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand text-white">
-            <ChefHat size={18} />
-          </div>
+          {cafeIdentity?.logoUrl ? (
+            <img src={cafeIdentity.logoUrl} alt={cafeIdentity.name || t('title')} className="h-9 w-9 rounded-lg object-cover border border-border" />
+          ) : (
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand text-white"><ChefHat size={18} /></div>
+          )}
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-semibold">{t('title')}</h1>
+            <h1 className="truncate text-base font-semibold">{cafeIdentity?.name ? `${cafeIdentity.name} · ${t('title')}` : t('title')}</h1>
             <p className="truncate text-xs text-muted-foreground">
-              {activeTable
-                ? t('tableLabel', {
-                    name: activeTable.name ?? String(activeTable.number),
-                  })
-                : t('selectTable')}
+              {activeTable ? t('tableLabel', { name: activeTable.name ?? String(activeTable.number) }) : t('selectTable')}
             </p>
           </div>
           {api && <ServerWaitingCars client={api} />}
-          <button
-            disabled={sending}
-            onClick={handleRefresh}
-            aria-label={tSettings('refresh')}
-            className="flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border p-2 text-muted-foreground disabled:opacity-50"
-          >
-            <RefreshCw size={17} />
-          </button>
+          <button disabled={sending} onClick={handleRefresh} aria-label={tSettings('refresh')} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border p-2 text-muted-foreground disabled:opacity-50"><RefreshCw size={17} /></button>
           <button
             type="button"
             data-testid="server-app-change-credentials-button"
@@ -1866,8 +1833,36 @@ export default function ServerStandalonePage() {
         </div>
       </header>
       {api && canReprint && <ServerAppMissedTickets key={`missed-${user.id}`} client={api} />}
+      <ServerNotificationsBanner
+        alerts={serverAlerts}
+        onDismiss={dismissAlert}
+        onSelectTable={(tid) => { selectTable(tid); setWorkspaceMode('pos'); }}
+      />
+      {tablesLoaded && tables.length > 0 && (
+        <ServerOverviewBar tables={tables} orders={activeOrders} selectedTableId={selectedTableId} onSelectTable={(tid) => { selectTable(tid); setWorkspaceMode('pos'); }} />
+      )}
+      <div className="mx-auto flex max-w-6xl items-center gap-2 px-3 pt-2.5">
+        <button type="button" onClick={() => setWorkspaceMode('pos')} className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors ${workspaceMode === 'pos' ? 'bg-primary text-primary-foreground shadow-xs' : 'bg-card border border-border text-muted-foreground hover:text-foreground'}`}>
+          Orders &amp; Tables
+        </button>
+        <button type="button" onClick={() => setWorkspaceMode('tracking')} className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors ${workspaceMode === 'tracking' ? 'bg-primary text-primary-foreground shadow-xs' : 'bg-card border border-border text-muted-foreground hover:text-foreground'}`}>
+          Kitchen Order Tracking
+          {activeOrders.some((o) => (o.items ?? []).some((i) => i.status === 'ready')) && (
+            <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+              {activeOrders.reduce((acc, o) => acc + (o.items ?? []).filter((i) => i.status === 'ready').length, 0)}
+            </span>
+          )}
+        </button>
+      </div>
 
-      {tablesLoaded && tables.length === 0 ? (
+      {workspaceMode === 'tracking' ? (
+        <KitchenOrderTrackingPanel
+          orders={activeOrders}
+          servingItemId={servingItemId}
+          onMarkItemServed={(id) => void handleMarkItemServed(id)}
+          onSelectTable={(tid) => { selectTable(tid); setWorkspaceMode('pos'); }}
+        />
+      ) : tablesLoaded && tables.length === 0 ? (
         <div className="flex min-h-[70vh] flex-col items-center justify-center gap-3 px-6 text-center">
           <LayoutGrid size={44} className="text-muted-foreground" />
           <h2 className="text-lg font-semibold">{t('noTablesTitle')}</h2>

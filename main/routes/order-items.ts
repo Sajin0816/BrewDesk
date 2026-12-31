@@ -24,7 +24,8 @@ import { notifyKdsUpdate } from '../services/kds';
 import { reconcileActiveOrderStatusFromItems, recordItemStatusChange } from '../services/orders';
 import { parseCategoryIds } from './auth';
 import { requireKdsEnabled, isTokenRevoked, isTokenStale } from '../middleware/security';
-import { hasPermission, requirePermission } from '../services/authorization';
+import { hasPermission, requireAnyPermission, requirePermission } from '../services/authorization';
+import { getTenantContext } from '../services/tenant-context';
 import { ROLE_ACCESS, hasRole } from '../../shared/role-permissions';
 import { cloudSync } from '../services/cloud-sync';
 import { isOperationReference, serializeOperationFailure } from '../lib/operation-failure';
@@ -520,6 +521,82 @@ router.patch(
       const diagnostic = structuredKdsStatusFailure(req, capturePoint, outcome);
       console.error('[OrderItems] Status update error:', error);
       res.status(500).json({ error: 'Could not update order item status', ...diagnostic });
+    }
+  },
+);
+
+// POST /api/order-items/:id/serve — mark a ready kitchen item as served (servers/staff)
+router.post(
+  '/:id/serve',
+  requireAnyPermission('orders.status.update', 'kitchen.status.update'),
+  (req: Request, res: Response) => {
+    try {
+      const itemId = req.params.id;
+      const actorUserId = String((req as Request & { user?: { userId?: unknown } }).user?.userId || '');
+      if (!itemId || !actorUserId) {
+        return res.status(400).json({ error: 'Order item ID is required' });
+      }
+
+      const db = getDatabase();
+      const tenantCafeId = getTenantContext()?.cafeId ?? null;
+      const result = withTxn(() => {
+        const row = db
+          .prepare(
+            `SELECT oi.*, o.cafe_id AS order_cafe_id
+             FROM order_items oi
+             JOIN orders o ON o.id = oi.order_id
+             WHERE oi.id = ?`,
+          )
+          .get(itemId) as (OrderItemRow & { order_cafe_id?: string | null }) | undefined;
+        if (!row) return { kind: 'not_found' as const };
+        if (tenantCafeId && row.order_cafe_id !== tenantCafeId) {
+          return { kind: 'not_found' as const };
+        }
+        if (Number(row.requires_kitchen ?? 1) === 0) {
+          return { kind: 'non_kitchen' as const };
+        }
+        if (row.status !== 'ready') {
+          return { kind: 'not_ready' as const, status: row.status };
+        }
+
+        const updatedAt = now();
+        const upd = db
+          .prepare("UPDATE order_items SET status = 'served', updated_at = ? WHERE id = ? AND status = 'ready'")
+          .run(updatedAt, itemId);
+        if (upd.changes !== 1) {
+          return { kind: 'not_ready' as const, status: row.status };
+        }
+
+        recordItemStatusChange(db, { item: row, status: 'served', actorUserId });
+        reconcileActiveOrderStatusFromItems(db, row.order_id, actorUserId);
+        completeSettledReleasedOrderIfServed(db, row.order_id, updatedAt);
+
+        const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(row.order_id) as Record<string, unknown>;
+        const items = db
+          .prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id')
+          .all(row.order_id)
+          .map(parseItemJson);
+        return { kind: 'ok' as const, order: { ...order, items } };
+      });
+
+      if (result.kind === 'not_found') {
+        return res.status(404).json({ error: 'Order item not found' });
+      }
+      if (result.kind === 'non_kitchen') {
+        return res.status(400).json({ error: 'Ready-made items cannot be marked served via kitchen flow' });
+      }
+      if (result.kind === 'not_ready') {
+        return res.status(409).json({
+          error: `Only ready items can be marked as served (current status: ${result.status})`,
+        });
+      }
+
+      notifyKdsUpdate();
+      return res.json({ order: result.order });
+    } catch (error) {
+      res.locals.postHogError = error;
+      console.error('[OrderItems] Serve item error:', error);
+      return res.status(500).json({ error: 'Could not mark order item as served' });
     }
   },
 );

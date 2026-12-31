@@ -94,13 +94,62 @@ export function getPlatformOverview() {
 
   const recentActivity = db
     .prepare(
-      `SELECT l.id, l.actor_id, l.action, l.cafe_id, c.name AS cafe_name, l.details_json, l.created_at
+      `SELECT l.id, l.actor_id, u.name AS actor_name, u.email AS actor_email,
+              l.action, l.cafe_id, c.name AS cafe_name, l.details_json, l.created_at
        FROM platform_audit_logs l
        LEFT JOIN cafes c ON c.id = l.cafe_id
+       LEFT JOIN users u ON u.id = l.actor_id
        ORDER BY l.created_at DESC
        LIMIT 12`,
     )
     .all();
+
+  const userCounts = db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active
+       FROM users
+       WHERE COALESCE(is_super_admin, 0) = 0`,
+    )
+    .get() as { total: number; active: number | null } | undefined;
+
+  const orderCounts = db.prepare('SELECT COUNT(*) AS total FROM orders').get() as
+    | { total: number }
+    | undefined;
+
+  const growth = db
+    .prepare(
+      `SELECT substr(created_at, 1, 7) AS month, COUNT(*) AS count
+       FROM cafes
+       WHERE created_at IS NOT NULL AND length(created_at) >= 7
+       GROUP BY substr(created_at, 1, 7)
+       ORDER BY month ASC
+       LIMIT 12`,
+    )
+    .all() as Array<{ month: string; count: number }>;
+
+  let subscriptions = { active: 0, trial: 0, past_due: 0, cancelled: 0, total: 0 };
+  try {
+    const subRow = db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
+                SUM(CASE WHEN status = 'trial' THEN 1 ELSE 0 END) AS trial,
+                SUM(CASE WHEN status = 'past_due' THEN 1 ELSE 0 END) AS past_due,
+                SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
+         FROM cafe_subscriptions`,
+      )
+      .get() as Record<string, number | null> | undefined;
+    subscriptions = {
+      total: Number(subRow?.total ?? 0),
+      active: Number(subRow?.active ?? 0),
+      trial: Number(subRow?.trial ?? 0),
+      past_due: Number(subRow?.past_due ?? 0),
+      cancelled: Number(subRow?.cancelled ?? 0),
+    };
+  } catch {
+    // Table may not exist in minimal pre-v176 fixtures.
+  }
 
   return {
     cafes: {
@@ -110,6 +159,15 @@ export function getPlatformOverview() {
       inactive: Number(cafeCounts?.inactive ?? 0),
       pending: Number(cafeCounts?.pending ?? 0),
     },
+    users: {
+      total: Number(userCounts?.total ?? 0),
+      active: Number(userCounts?.active ?? 0),
+    },
+    orders: {
+      total: Number(orderCounts?.total ?? 0),
+    },
+    subscriptions,
+    growth,
     payments: {
       standard_fee_inr: APP_BRANDING.onboardingFeeInr,
       paid_count: Number(paymentCounts?.paid_count ?? 0),
@@ -119,6 +177,17 @@ export function getPlatformOverview() {
     recent_cafes: recentCafes,
     recent_activity: recentActivity,
   };
+}
+
+export function listPlatformUsers() {
+  return getDatabase()
+    .prepare(
+      `SELECT id, email, name, role, is_active, is_super_admin, created_at
+       FROM users
+       WHERE COALESCE(is_super_admin, 0) = 1
+       ORDER BY created_at DESC`,
+    )
+    .all();
 }
 
 export function listCafes(filters: {
@@ -132,6 +201,7 @@ export function listCafes(filters: {
       `SELECT c.*,
               (SELECT u.email FROM users u WHERE u.cafe_id = c.id AND u.role = 'owner' LIMIT 1) AS owner_email,
               (SELECT u.name FROM users u WHERE u.cafe_id = c.id AND u.role = 'owner' LIMIT 1) AS owner_name,
+              (SELECT COUNT(*) FROM users u WHERE u.cafe_id = c.id AND COALESCE(u.is_super_admin, 0) = 0) AS staff_count,
               (SELECT p.id FROM onboarding_payments p WHERE p.cafe_id = c.id ORDER BY p.created_at DESC LIMIT 1) AS payment_id,
               (SELECT p.status FROM onboarding_payments p WHERE p.cafe_id = c.id ORDER BY p.created_at DESC LIMIT 1) AS payment_status,
               (SELECT p.amount FROM onboarding_payments p WHERE p.cafe_id = c.id ORDER BY p.created_at DESC LIMIT 1) AS payment_amount
@@ -487,9 +557,11 @@ export function updatePlatformSettings(input: Record<string, unknown>, actorId: 
 export function listPlatformActivity(limit = 50) {
   return getDatabase()
     .prepare(
-      `SELECT l.id, l.actor_id, l.action, l.cafe_id, c.name AS cafe_name, l.details_json, l.created_at
+      `SELECT l.id, l.actor_id, u.name AS actor_name, u.email AS actor_email,
+              l.action, l.cafe_id, c.name AS cafe_name, l.details_json, l.created_at
        FROM platform_audit_logs l
        LEFT JOIN cafes c ON c.id = l.cafe_id
+       LEFT JOIN users u ON u.id = l.actor_id
        ORDER BY l.created_at DESC
        LIMIT ?`,
     )

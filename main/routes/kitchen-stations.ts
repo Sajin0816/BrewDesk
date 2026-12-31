@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { getDatabase, now } from '../db';
 import { requirePermission } from '../services/authorization';
 import { recordAudit } from '../services/audit-log';
+import { cafeIdOrNull } from '../services/tenant-context';
 import {
   effectiveStationRoutingMode,
   type StationRoutingRow,
@@ -22,9 +23,14 @@ const restTakenError = (name: string) =>
 router.get('/', requirePermission('kitchen.stations.manage'), (req: Request, res: Response) => {
   try {
     const db = getDatabase();
-    const stations = db
-      .prepare('SELECT * FROM kitchen_stations WHERE is_active = 1 ORDER BY sort_order, name')
-      .all();
+    const cafeId = cafeIdOrNull();
+    const stations = cafeId
+      ? db
+          .prepare('SELECT * FROM kitchen_stations WHERE is_active = 1 AND cafe_id = ? ORDER BY sort_order, name')
+          .all(cafeId)
+      : db
+          .prepare('SELECT * FROM kitchen_stations WHERE is_active = 1 ORDER BY sort_order, name')
+          .all();
     res.json({ kitchenStations: stations });
   } catch (error: any) {
     res.locals.postHogError = error;
@@ -39,11 +45,18 @@ router.get(
   requirePermission('kitchen.stations.manage'),
   (_req: Request, res: Response) => {
     try {
-      const products = getDatabase()
-        .prepare(
-          'SELECT id, name, category_id, is_active FROM products WHERE deleted_at IS NULL ORDER BY sort_order, name',
-        )
-        .all();
+      const cafeId = cafeIdOrNull();
+      const products = cafeId
+        ? getDatabase()
+            .prepare(
+              'SELECT id, name, category_id, is_active FROM products WHERE deleted_at IS NULL AND cafe_id = ? ORDER BY sort_order, name',
+            )
+            .all(cafeId)
+        : getDatabase()
+            .prepare(
+              'SELECT id, name, category_id, is_active FROM products WHERE deleted_at IS NULL ORDER BY sort_order, name',
+            )
+            .all();
       res.json({ products });
     } catch (error: any) {
       res.locals.postHogError = error;
@@ -195,8 +208,8 @@ router.post('/', requirePermission('kitchen.stations.manage'), (req: Request, re
     const id = randomUUID();
     db.transaction(() => {
       db.prepare(`
-        INSERT INTO kitchen_stations (id, name, description, category_ids, routing_mode, product_ids, printer_id, printer_ip, printer_port, printer_name, sort_order, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO kitchen_stations (id, name, description, category_ids, routing_mode, product_ids, printer_id, printer_ip, printer_port, printer_name, sort_order, cafe_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         normalizedName,
@@ -209,6 +222,7 @@ router.post('/', requirePermission('kitchen.stations.manage'), (req: Request, re
         normalizedPrinterPort,
         normalizedPrinterName,
         normalizedSortOrder,
+        cafeIdOrNull(),
         now(),
         now(),
       );

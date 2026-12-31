@@ -353,6 +353,8 @@ router.get('/summary', requirePermission('reports.view'), (req: Request, res: Re
     `)
       .get(start, end, ...cf.params) as { count: number };
 
+    const totalCustomers = db.prepare(`SELECT COUNT(*) as count FROM customers WHERE 1=1${cf.clause}`).get(...cf.params) as { count: number };
+
     const ordersByStatus = db
       .prepare(`
       SELECT status, COUNT(*) as count FROM orders WHERE created_at >= ? AND created_at < ?${cf.clause} GROUP BY status
@@ -368,7 +370,7 @@ router.get('/summary', requirePermission('reports.view'), (req: Request, res: Re
           total: billsToday.total,
           collected: billsToday.collected,
         },
-        customers: { new: customersToday.count },
+        customers: { new: customersToday.count, total: totalCustomers.count },
         ordersByStatus,
         ordersByType: orderTypeBreakdown(db, start, end),
         paymentMethods: paymentMethodsToday,

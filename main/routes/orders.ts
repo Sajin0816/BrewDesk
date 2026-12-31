@@ -56,7 +56,7 @@ import {
   type DisplayFeedCursor,
 } from '../services/customer-display-tokens';
 import { CUSTOMER_DISPLAY_ORDER_TYPES } from '../services/customer-display-config';
-import { cafeIdOrNull } from '../services/tenant-context';
+import { assertTenantOwnership, cafeIdOrNull } from '../services/tenant-context';
 import {
   buildAppliedCharges,
   ChargeValidationError,
@@ -2562,6 +2562,10 @@ router.post(
 
         for (let idx = 0; idx < items.length; idx++) {
           const item = items[idx];
+          assertTenantOwnership(db, 'products', item.product_id, 'Product');
+          if (item.kitchen_station_id) {
+            assertTenantOwnership(db, 'kitchen_stations', item.kitchen_station_id, 'Kitchen station');
+          }
           const product = db
             .prepare('SELECT * FROM products WHERE id = ?')
             .get(item.product_id) as any;

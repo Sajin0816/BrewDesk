@@ -3,7 +3,9 @@
 import { useState } from 'react';
 import { AccountCredentialsDialog } from '@/components/auth/AccountCredentialsDialog';
 import { KdsHeader } from '@/components/kds/KdsHeader';
+import { KdsInventoryPanel } from '@/components/kds/KdsInventoryPanel';
 import { KdsKanbanBoard } from '@/components/kds/KdsKanbanBoard';
+import { KdsOverviewBar } from '@/components/kds/KdsOverviewBar';
 import { KdsTabsView } from '@/components/kds/KdsTabsView';
 import { CompanionTicketReprint } from '@/components/orders/CompanionTicketReprint';
 import { MissedKitchenTickets } from '@/components/orders/MissedKitchenTickets';
@@ -12,6 +14,8 @@ import { useKdsView } from '@/hooks/useKdsView';
 import type { UseKdsConnectionResult } from '@/hooks/useKdsConnection';
 import { SoundAlertCenter } from '@/components/sound/SoundAlertCenter';
 import { soundTransport } from '@/lib/sound/client';
+import { tenantCan } from '@/lib/permissions';
+import { useAuthStore } from '@/store/auth';
 
 /** Renders the KDS header, active view mode, and self-service credentials dialog. */
 export function KdsWorkspace({
@@ -23,6 +27,12 @@ export function KdsWorkspace({
 }) {
   const { viewMode, setViewMode } = useKdsView(serverDefault);
   const [credentialsOpen, setCredentialsOpen] = useState(false);
+  const [showInventory, setShowInventory] = useState(false);
+  const currentTenant = useAuthStore((s) => s.currentTenant);
+  const canViewInventory =
+    tenantCan(currentTenant, 'inventory.view') || tenantCan(currentTenant, 'supplies.manage');
+  const canManageInventory =
+    tenantCan(currentTenant, 'inventory.manage') || tenantCan(currentTenant, 'supplies.manage');
   // The standalone display uses origin-relative `/api` paths.
   const apiPrefix = conn.credentialEndpoints?.me.startsWith('/api/') ? '/api' : '';
   const missed = useMissedKitchenTickets(conn.api, apiPrefix);
@@ -50,6 +60,19 @@ export function KdsWorkspace({
         onLogout={conn.handleLogout}
       />
       <MissedKitchenTickets state={missed} />
+      <KdsOverviewBar
+        orders={conn.orders}
+        canViewInventory={canViewInventory}
+        showInventory={showInventory}
+        onToggleInventory={() => setShowInventory((prev) => !prev)}
+      />
+      {showInventory && canViewInventory && conn.api && (
+        <KdsInventoryPanel
+          client={conn.api}
+          apiPrefix={apiPrefix}
+          canManageInventory={canManageInventory}
+        />
+      )}
       <div className="flex-1 min-h-0 flex flex-col">
         {viewMode === 'kanban' ? (
           <KdsKanbanBoard

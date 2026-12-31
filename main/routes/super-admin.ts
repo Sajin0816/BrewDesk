@@ -15,7 +15,9 @@ import {
   listCafes,
   listOnboardingPayments,
   listPlatformActivity,
+  listPlatformUsers,
   permanentlyDeleteCafe,
+  recordPlatformAudit,
   restoreCafe,
   setCafeStatus,
   softDeleteCafe,
@@ -176,6 +178,8 @@ router.get(
   })),
 );
 
+router.get('/users', handle(() => ({ users: listPlatformUsers() })));
+
 router.get(
   '/support-access',
   handle(() => listAdminSupportAccess(getTenantContext()!.userId)),
@@ -233,6 +237,7 @@ superAdminAuthRoutes.post(
       getJWTSecret(),
     );
     const cafeSnap = resolveUserCafeSnapshot(db, String(user.id));
+    recordPlatformAudit(String(user.id), 'super_admin.login', null, { email: user.email });
     res.json({
       access_token: token,
       token_type: 'bearer',

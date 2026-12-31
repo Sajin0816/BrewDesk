@@ -931,14 +931,15 @@ router.post('/generate', requirePermission('bills.generate'), (req: Request, res
 
       const runResult = db
         .prepare(`
-        INSERT INTO bills (bill_number, order_id, customer_id, subtotal, tax_amount, tax_breakdown, tax_snapshot,
+        INSERT INTO bills (bill_number, order_id, cafe_id, customer_id, subtotal, tax_amount, tax_breakdown, tax_snapshot,
           discount_amount, discount_type, discount_value, discount_reason, coupon_code,
           delivery_charge, packaging_charge, service_charge, charges_breakdown, round_off, total, paid_amount, balance, payment_status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?)
       `)
         .run(
           billNumber,
           order_id,
+          order.cafe_id ?? null,
           order.customer_id,
           subtotal,
           taxAmount,
@@ -1038,14 +1039,15 @@ export function createOrSyncBillForOrder(
 
   const runResult = db
     .prepare(`
-    INSERT INTO bills (bill_number, order_id, customer_id, subtotal, tax_amount, tax_breakdown, tax_snapshot,
+    INSERT INTO bills (bill_number, order_id, cafe_id, customer_id, subtotal, tax_amount, tax_breakdown, tax_snapshot,
       discount_amount, discount_type, discount_value, discount_reason, coupon_code,
       delivery_charge, packaging_charge, service_charge, charges_breakdown, round_off, total, paid_amount, balance, payment_status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?)
   `)
     .run(
       billNumber,
       orderId,
+      order.cafe_id ?? null,
       order.customer_id,
       subtotal,
       taxAmount,
@@ -2433,15 +2435,16 @@ router.post(
           } else {
             const inserted = db
               .prepare(`
-            INSERT INTO bills (bill_number, order_id, customer_id, subtotal, tax_amount, tax_breakdown, tax_snapshot,
+            INSERT INTO bills (bill_number, order_id, cafe_id, customer_id, subtotal, tax_amount, tax_breakdown, tax_snapshot,
               discount_amount, discount_type, discount_value, discount_reason, coupon_code, delivery_charge, packaging_charge,
               service_charge, charges_breakdown, round_off, total, paid_amount, balance, payment_status, split_group_id, split_label,
               created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'unpaid', ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'unpaid', ?, ?, ?, ?)
           `)
               .run(
                 generateBillNumber(),
                 txnSource.order_id,
+                txnSource.cafe_id ?? null,
                 txnSource.customer_id,
                 allocations.subtotal[index],
                 allocations.tax_amount[index],

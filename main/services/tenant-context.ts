@@ -41,6 +41,23 @@ export function cafeIdOrNull(): string | null {
   return storage.getStore()?.cafeId ?? null;
 }
 
+/** Verifies a client-supplied foreign-key ID belongs to the active cafe; throws 404 otherwise. */
+export function assertTenantOwnership(
+  db: Database.Database,
+  table: GuardedTenantTable,
+  id: unknown,
+  label = 'Resource',
+): void {
+  const cafeId = cafeIdOrNull();
+  if (!cafeId || id === undefined || id === null || id === '') return;
+  const row = db
+    .prepare(`SELECT cafe_id FROM ${table} WHERE id = ?`)
+    .get(String(id)) as { cafe_id?: string | null } | undefined;
+  if (!row || row.cafe_id !== cafeId) {
+    throw Object.assign(new Error(`${label} not found`), { statusCode: 404 });
+  }
+}
+
 export type GuardedTenantTable =
   | 'categories'
   | 'products'

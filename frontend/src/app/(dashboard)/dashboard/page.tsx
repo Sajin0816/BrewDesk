@@ -12,6 +12,7 @@ import {
   ArrowUpRight,
   Banknote,
   BarChart3,
+  CheckCircle2,
   ChefHat,
   ChevronDown,
   ClipboardList,
@@ -31,6 +32,7 @@ import {
   Timer,
   TrendingUp,
   Trophy,
+  Users,
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
@@ -59,7 +61,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { PAYMENT_METHODS } from '@/lib/payment-methods';
-import { ORDER_STATUS_LABEL_KEYS } from '@/lib/i18n-enums';
 import { splitHoursMinutes } from '@/lib/table-timing';
 import { tenantCan } from '@/lib/permissions';
 import { businessDateForInstant } from '@shared/business-date';
@@ -68,6 +69,11 @@ import { exportReportAsPdf, MenuPopupBlockedError } from '@/lib/export-pdf';
 import { SendWhatsAppReportModal } from '@/components/dashboard/SendWhatsAppReportModal';
 import { shareDailySalesViaWhatsApp } from '@/lib/whatsapp-share';
 import { useDeclareAiPageContext, salesPageContext } from '@/store/ai-page-context';
+import { SalesTrendChart, type DailySalesPoint } from '@/components/dashboard/SalesTrendChart';
+import { RecentOrdersCard } from '@/components/dashboard/RecentOrdersCard';
+import { DashboardHeaderBar } from '@/components/dashboard/DashboardHeaderBar';
+import { ProfitabilityCard } from '@/components/dashboard/ProfitabilityCard';
+import { useCafeIdentity } from '@/lib/cafe-theme';
 
 interface PaymentMethodBreakdown {
   method: string | null;
@@ -88,7 +94,8 @@ interface DaySummary {
   date: string;
   orders: { count: number; total: number };
   bills: { count: number; total: number; collected: number };
-  customers: { new: number };
+  customers: { new: number; total?: number };
+  ordersByStatus?: Array<{ status: string; count: number }>;
   paymentMethods: PaymentMethodBreakdown[];
 }
 
@@ -130,14 +137,22 @@ interface FinancialSummary {
   profitability?: PeriodProfitability;
 }
 
+interface RecentOrderItem {
+  id: number;
+  product_name: string;
+  quantity: number;
+}
+
 interface RecentOrder {
   id: number;
   order_number: string;
   status: string;
+  payment_status?: string | null;
   total: number;
   customer_name: string | null;
   table_name: string | null;
   created_at: string;
+  items?: RecentOrderItem[];
 }
 
 interface TopStaff {
@@ -226,16 +241,6 @@ function formatWeekdayLabel(dayIndex: number, locale: string): string {
   return new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(reference);
 }
 
-const orderStatusColor: Record<string, string> = {
-  pending: 'text-yellow-600 dark:text-yellow-400',
-  preparing: 'text-blue-600 dark:text-blue-400',
-  ready: 'text-green-600 dark:text-green-400',
-  served: 'text-purple-600 dark:text-purple-400',
-  completed: 'text-muted-foreground',
-  cancelled: 'text-red-500 dark:text-red-400',
-};
-
-type OrdersKey = keyof AppConfig['Messages']['orders'];
 type PosKey = keyof AppConfig['Messages']['pos'];
 
 // Built-in payment method label keys mapped to typed `pos` leaf keys.
@@ -246,11 +251,11 @@ const BUILT_IN_PAYMENT_KEYS = {
 
 export default function DashboardPage() {
   const searchParams = useSearchParams();
-  const { currentTenant } = useAuthStore();
+  const { user, currentTenant } = useAuthStore();
+  const cafeIdentity = useCafeIdentity();
   const t = useTranslations('dashboard');
   const tCommon = useTranslations('common');
   const tPos = useTranslations('pos');
-  const tOrders = useTranslations('orders');
   const tProducts = useTranslations('products');
   const tSettings = useTranslations('settings');
   const tWhatsAppConnection = useTranslations('whatsapp.connection');
@@ -263,6 +268,7 @@ export default function DashboardPage() {
   const [recentOrders, setRecentOrders] = useState<RecentOrder[]>([]);
   const [insights, setInsights] = useState<Insights | null>(null);
   const [weeklyComparison, setWeeklyComparison] = useState<WeeklyComparison | null>(null);
+  const [salesSeries, setSalesSeries] = useState<DailySalesPoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [dailySalesWhatsAppOpen, setDailySalesWhatsAppOpen] = useState(false);
@@ -424,16 +430,33 @@ export default function DashboardPage() {
             : { days: 30 },
         signal: controller.signal,
       }),
+      api.get('/reports/sales', {
+        params:
+          periodMode !== 'day'
+            ? { start_date: range.startDate, end_date: range.endDate }
+            : { start_date: shiftDate(selectedDate, -13), end_date: selectedDate },
+        signal: controller.signal,
+      }),
       comparisonRequest,
     ])
       .then(
-        ([statsRes, summaryRes, financialRes, topRes, recentRes, insightsRes, comparisonRes]) => {
+        ([
+          statsRes,
+          summaryRes,
+          financialRes,
+          topRes,
+          recentRes,
+          insightsRes,
+          salesRes,
+          comparisonRes,
+        ]) => {
           setStats(statsRes?.data ?? null);
           setDaySummary(summaryRes?.data?.summary ?? null);
           setFinancialSummary(financialRes?.data.financialSummary ?? null);
           setTopProducts(topRes.data.topProducts || []);
           setRecentOrders(recentRes.data.recentOrders || []);
           setInsights(insightsRes.data);
+          setSalesSeries(salesRes?.data?.sales?.dailySales || []);
           setWeeklyComparison(comparisonRes);
         },
       )
@@ -658,6 +681,17 @@ export default function DashboardPage() {
         weeklyComparison.averageOrderValue,
       )
     : null;
+  const cafeName = cafeIdentity?.name || currentTenant?.business_name || 'BrewDesk';
+  const cafeLogoUrl = cafeIdentity?.logoUrl || null;
+  const completedCount =
+    daySummary?.ordersByStatus?.find((s) => s.status === 'completed')?.count ??
+    financialSummary?.billCount ??
+    0;
+  const totalOrdersCount =
+    periodMode === 'day'
+      ? (daySummary?.orders.count ?? 0)
+      : salesSeries.reduce((sum, point) => sum + Number(point.orders || 0), 0);
+
   const primaryTiles: DashboardTile[] =
     periodMode !== 'day'
       ? [
@@ -665,31 +699,47 @@ export default function DashboardPage() {
             label: t('netCollections'),
             value: fmtFinancial(financialSummary?.netCollected ?? 0),
             icon: Banknote,
-            color: 'border-emerald-200 bg-emerald-50/80',
-            iconBg: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+            color: 'border-border bg-card',
+            iconBg: 'bg-accent text-primary',
             href: '/orders',
           },
           {
-            label: t('grossCollections'),
-            value: fmtFinancial(financialSummary?.grossCollected ?? 0),
-            icon: TrendingUp,
-            color: 'border-blue-200 bg-blue-50/80',
-            iconBg: 'bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300',
+            label: t('orders'),
+            value: totalOrdersCount,
+            icon: ClipboardList,
+            color: 'border-border bg-card',
+            iconBg: 'bg-secondary text-primary',
             href: '/orders',
           },
           {
             label: t('billsCollected'),
             value: numFinancial(financialSummary?.billCount ?? 0),
-            icon: ReceiptText,
-            color: 'border-violet-200 bg-violet-50/80',
-            iconBg: 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300',
+            icon: CheckCircle2,
+            color: 'border-border bg-card',
+            iconBg: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+            href: '/orders',
+          },
+          {
+            label: t('aov'),
+            value: fmtFinancial(financialSummary?.averageOrderValue ?? 0),
+            icon: TrendingUp,
+            color: 'border-border bg-card',
+            iconBg: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
+            href: '/orders',
+          },
+          {
+            label: t('grossCollections'),
+            value: fmtFinancial(financialSummary?.grossCollected ?? 0),
+            icon: Wallet,
+            color: 'border-border bg-card',
+            iconBg: 'bg-accent text-brand',
             href: '/orders',
           },
           {
             label: t('refunds'),
             value: fmtFinancial(financialSummary?.refunded ?? 0),
             icon: RotateCcw,
-            color: 'border-red-200 bg-red-50/80',
+            color: 'border-border bg-card',
             iconBg: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300',
             href: '/orders',
           },
@@ -697,41 +747,58 @@ export default function DashboardPage() {
       : isToday
         ? [
             {
+              label: t('orders'),
+              value: totalOrdersCount,
+              meta: t('liveNow'),
+              icon: ClipboardList,
+              color: 'border-border bg-card',
+              iconBg: 'bg-secondary text-primary',
+              href: '/orders',
+            },
+            {
               label: t('todaySales'),
               value: fmtFinancial(financialSummary?.netCollected ?? 0),
               comparison: salesComparison,
               icon: Banknote,
-              color: 'border-emerald-200 bg-emerald-50/80',
-              iconBg:
-                'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+              color: 'border-border bg-card',
+              iconBg: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
               href: '/orders',
             },
             {
-              label: t('runningOrders'),
-              value: stats?.runningOrders ?? 0,
-              meta: t('liveNow'),
-              icon: ChefHat,
-              color: 'border-blue-200 bg-blue-50/80',
-              iconBg: 'bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300',
-              href: '/orders',
+              label: 'Total Customers',
+              value: daySummary?.customers.total ?? daySummary?.customers.new ?? 0,
+              meta: `${daySummary?.customers.new ?? 0} ${t('newCustomers').toLowerCase()}`,
+              icon: Users,
+              color: 'border-border bg-card',
+              iconBg: 'bg-accent text-primary',
+              href: '/customers',
             },
             {
               label: t('pendingOrders'),
               value: stats?.pendingOrders ?? 0,
-              meta: t('liveNow'),
+              meta: `${stats?.runningOrders ?? 0} ${t('runningOrders').toLowerCase()}`,
               icon: Clock,
-              color: 'border-amber-200 bg-amber-50/80',
-              iconBg: 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+              color: 'border-border bg-card',
+              iconBg: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
               href: '/orders',
             },
             {
-              label: t('tablesOccupied'),
-              value: stats?.tablesOccupied ?? 0,
-              meta: t('liveNow'),
-              icon: LayoutGrid,
-              color: 'border-violet-200 bg-violet-50/80',
-              iconBg: 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300',
-              href: '/tables',
+              label: 'Completed Orders',
+              value: completedCount,
+              meta: `${stats?.tablesOccupied ?? 0} ${t('tablesOccupied').toLowerCase()}`,
+              icon: CheckCircle2,
+              color: 'border-border bg-card',
+              iconBg: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+              href: '/orders',
+            },
+            {
+              label: t('aov'),
+              value: fmtFinancial(financialSummary?.averageOrderValue ?? 0),
+              comparison: aovComparison,
+              icon: TrendingUp,
+              color: 'border-border bg-card',
+              iconBg: 'bg-accent text-brand',
+              href: '/orders',
             },
           ]
         : [
@@ -740,33 +807,50 @@ export default function DashboardPage() {
               value: fmtFinancial(financialSummary?.netCollected ?? 0),
               comparison: salesComparison,
               icon: Banknote,
-              color: 'border-emerald-200 bg-emerald-50/80',
-              iconBg:
-                'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+              color: 'border-border bg-card',
+              iconBg: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
               href: '/orders',
             },
             {
               label: t('orders'),
-              value: daySummary?.orders.count ?? 0,
+              value: totalOrdersCount,
               icon: ClipboardList,
-              color: 'border-blue-200 bg-blue-50/80',
-              iconBg: 'bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300',
+              color: 'border-border bg-card',
+              iconBg: 'bg-secondary text-primary',
               href: '/orders',
             },
             {
-              label: t('newCustomers'),
-              value: daySummary?.customers.new ?? 0,
-              icon: Trophy,
-              color: 'border-amber-200 bg-amber-50/80',
-              iconBg: 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+              label: 'Total Customers',
+              value: daySummary?.customers.total ?? daySummary?.customers.new ?? 0,
+              meta: `${daySummary?.customers.new ?? 0} ${t('newCustomers').toLowerCase()}`,
+              icon: Users,
+              color: 'border-border bg-card',
+              iconBg: 'bg-accent text-primary',
               href: '/customers',
             },
             {
               label: t('billsCollected'),
               value: numFinancial(financialSummary?.billCount ?? 0),
               icon: ReceiptText,
-              color: 'border-violet-200 bg-violet-50/80',
-              iconBg: 'bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300',
+              color: 'border-border bg-card',
+              iconBg: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
+              href: '/orders',
+            },
+            {
+              label: 'Completed Orders',
+              value: completedCount,
+              icon: CheckCircle2,
+              color: 'border-border bg-card',
+              iconBg: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
+              href: '/orders',
+            },
+            {
+              label: t('aov'),
+              value: fmtFinancial(financialSummary?.averageOrderValue ?? 0),
+              comparison: aovComparison,
+              icon: TrendingUp,
+              color: 'border-border bg-card',
+              iconBg: 'bg-accent text-brand',
               href: '/orders',
             },
           ];
@@ -810,19 +894,22 @@ export default function DashboardPage() {
   return (
     <div className="min-h-full bg-background p-4 sm:p-6 lg:p-7">
       <QrPlatformOverview />
-      <div className="mb-7 flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-            {t('title')}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {periodMode === 'month'
-              ? t('selectMonth')
-              : periodMode === 'range'
-                ? t('periodWindow', { start: rangeStartDate, end: rangeEndDate })
-                : t('selectDate')}
-          </p>
-        </div>
+      <DashboardHeaderBar
+        cafeName={cafeName}
+        cafeLogoUrl={cafeLogoUrl}
+        userName={user?.name}
+        welcomeTitle={t('title')}
+        subtitle={
+          periodMode === 'month'
+            ? t('selectMonth')
+            : periodMode === 'range'
+              ? t('periodWindow', { start: rangeStartDate, end: rangeEndDate })
+              : t('selectDate')
+        }
+        pendingOrders={stats?.pendingOrders ?? 0}
+      />
+
+      <div className="mb-6 flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-end">
 
         <div className="flex flex-wrap items-center justify-start gap-2 xl:justify-end">
           {periodMode === 'day' ? (
@@ -1010,7 +1097,7 @@ export default function DashboardPage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {primaryTiles.map((tile) => (
               <Link
                 key={tile.label}
@@ -1025,14 +1112,17 @@ export default function DashboardPage() {
                     <tile.icon size={19} />
                   </span>
                 </div>
-                <p className="mt-5 text-3xl font-bold tracking-tight text-foreground">
+                <p className="mt-4 text-3xl font-bold tracking-tight text-foreground">
                   {tile.value}
                 </p>
-                <div className="mt-3 min-h-6">
+                <div className="mt-3 min-h-6 flex items-center justify-between gap-2">
                   {tile.comparison ||
                     (tile.meta && (
                       <span className="text-xs font-medium text-muted-foreground">{tile.meta}</span>
                     ))}
+                  <span className="ms-auto h-1.5 w-12 overflow-hidden rounded-full bg-muted">
+                    <span className="block h-full w-2/3 rounded-full bg-brand/70 transition-all group-hover:w-full" />
+                  </span>
                 </div>
               </Link>
             ))}
@@ -1063,122 +1153,27 @@ export default function DashboardPage() {
           )}
 
           {canViewFinancials && financialSummary?.profitability && (
-            <div className="mt-5 grid grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card shadow-sm sm:grid-cols-3">
-              <div className="flex items-center gap-3 p-4 sm:p-5">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300">
-                  <ChefHat size={18} />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-muted-foreground">{t('ingredientCost')}</p>
-                  <p className="mt-1 text-lg font-semibold text-foreground">
-                    {financialSummary.profitability.ingredient_cost !== null
-                      ? fmt(Number(financialSummary.profitability.ingredient_cost))
-                      : t('costUnknown')}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-3 border-t border-border p-4 sm:border-s sm:border-t-0 sm:p-5">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
-                  <TrendingUp size={18} />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-muted-foreground">{t('grossProfit')}</p>
-                  <p className="mt-1 text-lg font-semibold text-foreground">
-                    {financialSummary.profitability.profit !== null
-                      ? fmt(Number(financialSummary.profitability.profit))
-                      : t('costUnknown')}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-3 border-t border-border p-4 sm:border-s sm:border-t-0 sm:p-5">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
-                  <BarChart3 size={18} />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-muted-foreground">{t('grossMargin')}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-2">
-                    <p className="text-lg font-semibold text-foreground">
-                      {financialSummary.profitability.margin_percent !== null
-                        ? `${financialSummary.profitability.margin_percent}%`
-                        : t('costUnknown')}
-                    </p>
-                    {financialSummary.profitability.cost_status === 'partial' && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                        {t('partialCost')}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <ProfitabilityCard data={financialSummary.profitability} />
           )}
+
+          <SalesTrendChart
+            dailySales={salesSeries}
+            canViewFinancials={canViewFinancials}
+            loading={loading}
+          />
 
           <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
             {/* Recent Orders */}
-            <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
-              <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
-                <div className="flex items-center gap-3">
-                  <span className="flex size-9 items-center justify-center rounded-xl bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
-                    <ClipboardList size={16} />
-                  </span>
-                  <h2 className="font-semibold text-foreground">
-                    {isToday
-                      ? t('recentOrders')
-                      : periodMode === 'month'
-                        ? t('monthOrders')
-                        : t('orders')}
-                  </h2>
-                </div>
-                <Link
-                  href="/orders"
-                  className="flex items-center gap-1 text-xs text-brand hover:text-brand-hover font-medium"
-                >
-                  {t('viewAll')} <ArrowRight size={12} className="rtl-flip" />
-                </Link>
-              </div>
-              {recentOrders.length === 0 ? (
-                <div className="flex min-h-48 flex-col items-center justify-center px-6 py-10 text-center">
-                  <span className="mb-3 flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
-                    <ClipboardList size={23} />
-                  </span>
-                  <p className="text-sm font-medium text-foreground">{t('noOrdersYet')}</p>
-                </div>
-              ) : (
-                <div className="divide-y divide-border">
-                  {recentOrders.map((order) => (
-                    <Link
-                      key={order.id}
-                      href="/orders"
-                      className="flex items-center justify-between px-5 py-3 transition-colors hover:bg-muted/60"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium text-foreground">
-                            #<Ltr>{order.order_number}</Ltr>
-                          </span>
-                          <span
-                            className={`text-xs font-medium ${orderStatusColor[order.status] || 'text-muted-foreground'}`}
-                          >
-                            {(() => {
-                              const k = (
-                                ORDER_STATUS_LABEL_KEYS as Record<string, OrdersKey | undefined>
-                              )[order.status];
-                              return k ? tOrders(k) : order.status;
-                            })()}
-                          </span>
-                        </div>
-                        <p className="text-xs text-muted-foreground truncate">
-                          {order.customer_name || order.table_name || t('walkIn')}
-                        </p>
-                      </div>
-                      <span className="text-sm font-semibold text-foreground shrink-0">
-                        {fmt(Number(order.total))}
-                      </span>
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </div>
+            <RecentOrdersCard
+              orders={recentOrders}
+              title={
+                isToday
+                  ? t('recentOrders')
+                  : periodMode === 'month'
+                    ? t('monthOrders')
+                    : t('orders')
+              }
+            />
 
             {/* Top Products Today */}
             <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">

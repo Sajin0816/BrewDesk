@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import toast from 'react-hot-toast';
 import {
   Activity,
@@ -8,6 +9,7 @@ import {
   CheckCircle2,
   CreditCard,
   ExternalLink,
+  KeyRound,
   Loader2,
   PauseCircle,
   Plus,
@@ -15,6 +17,7 @@ import {
   Settings,
   ShieldAlert,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import { APP_BRANDING } from '@shared/branding';
@@ -22,11 +25,26 @@ import api from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/store/auth';
 import { Button } from '@/components/ui/button';
+import { SuperAdminAnalyticsCharts } from '@/components/super-admin/SuperAdminAnalyticsCharts';
+import {
+  SuperAdminCafeDetailModal,
+  type CafeDetailSummary,
+} from '@/components/super-admin/SuperAdminCafeDetailModal';
+import { SuperAdminSubscriptionsTab } from '@/components/super-admin/SuperAdminSubscriptionsTab';
+import { SuperAdminUsersAndSupportTab } from '@/components/super-admin/SuperAdminUsersAndSupportTab';
+import {
+  SuperAdminAuditLogsTab,
+  type PlatformAuditRow,
+} from '@/components/super-admin/SuperAdminAuditLogsTab';
 
-type Tab = 'overview' | 'cafes' | 'payments' | 'activity' | 'settings';
+type Tab = 'overview' | 'cafes' | 'subscriptions' | 'users' | 'support' | 'activity' | 'settings';
 
 type OverviewData = {
   cafes: { total: number; active: number; suspended: number; inactive: number; pending: number };
+  users?: { total: number; active: number };
+  orders?: { total: number };
+  subscriptions?: { active: number; trial: number; past_due: number; cancelled: number; total: number };
+  growth?: Array<{ month: string; count: number }>;
   payments: {
     standard_fee_inr: number;
     paid_count: number;
@@ -42,22 +60,10 @@ type OverviewData = {
     payment_status: string | null;
     created_at: string;
   }[];
-  recent_activity: {
-    id: string;
-    action: string;
-    cafe_name: string | null;
-    created_at: string;
-  }[];
+  recent_activity: PlatformAuditRow[];
 };
 
-type CafeItem = {
-  id: string;
-  slug: string;
-  name: string;
-  location: string | null;
-  status: string;
-  owner_email: string | null;
-  owner_name: string | null;
+type CafeItem = CafeDetailSummary & {
   payment_id: string | null;
   payment_status: string | null;
   currency?: string;
@@ -94,12 +100,28 @@ function formatInr(amount: number): string {
 }
 
 export default function SuperAdminPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const user = useAuthStore((s) => s.user);
   const currentTenant = useAuthStore((s) => s.currentTenant) as
     | (Record<string, unknown> & { is_super_admin?: boolean })
     | null;
   const isSuperAdmin = Boolean(currentTenant?.is_super_admin);
 
-  const [tab, setTab] = useState<Tab>('overview');
+  const requestedTab = searchParams.get('tab') as Tab | null;
+  const validTabs: readonly Tab[] = [
+    'overview',
+    'cafes',
+    'subscriptions',
+    'users',
+    'support',
+    'activity',
+    'settings',
+  ];
+  const tab: Tab = requestedTab && validTabs.includes(requestedTab) ? requestedTab : 'overview';
+  const setTab = (next: Tab) =>
+    router.replace(next === 'overview' ? '/super-admin' : `/super-admin?tab=${next}`);
+  const [selectedCafe, setSelectedCafe] = useState<CafeItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [cafes, setCafes] = useState<CafeItem[]>([]);
@@ -109,9 +131,7 @@ export default function SuperAdminPage() {
     pending_payments: number;
     total_revenue_inr: number;
   } | null>(null);
-  const [activity, setActivity] = useState<
-    { id: string; action: string; cafe_name: string | null; details_json: string | null; created_at: string }[]
-  >([]);
+  const [activity, setActivity] = useState<PlatformAuditRow[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
 
   const [search, setSearch] = useState('');
@@ -306,13 +326,13 @@ export default function SuperAdminPage() {
   return (
     <div className="mx-auto max-w-7xl space-y-6 pb-10">
       {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-brand">
             {APP_BRANDING.appName} Super Admin
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            Platform & Tenant Control
+            Welcome, {user?.name || 'Platform Owner'}
           </h1>
           <p className="text-sm text-muted-foreground">{APP_BRANDING.tagline}</p>
         </div>
@@ -382,9 +402,11 @@ export default function SuperAdminPage() {
         {(
           [
             ['overview', 'Platform Overview', Building2],
-            ['cafes', 'Cafes & Onboarding', Building2],
-            ['payments', 'Onboarding Payments (₹15,000)', CreditCard],
-            ['activity', 'Platform Activity', Activity],
+            ['cafes', 'Cafe Management', Building2],
+            ['subscriptions', 'Subscriptions & Billing', CreditCard],
+            ['users', 'Platform Users', Users],
+            ['support', 'Support & Access', KeyRound],
+            ['activity', 'Audit Logs', Activity],
             ['settings', 'Platform Settings', Settings],
           ] as const
         ).map(([id, label, Icon]) => (
@@ -414,20 +436,30 @@ export default function SuperAdminPage() {
           {tab === 'overview' && overview && (
             <div className="space-y-6">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <StatCard label="Total Cafes" value={overview.cafes.total} />
+                <StatCard label="Total Registered Cafes" value={overview.cafes.total} />
                 <StatCard label="Active Cafes" value={overview.cafes.active} accent />
+                <StatCard label="Suspended Cafes" value={overview.cafes.suspended} />
+                <StatCard label="Inactive Cafes" value={overview.cafes.inactive} />
+                <StatCard label="Total Registered Users" value={overview.users?.total ?? 0} />
+                <StatCard label="Platform Orders" value={overview.orders?.total ?? 0} />
                 <StatCard
-                  label="Paid Onboardings"
-                  value={overview.payments.paid_count}
-                  sub={`${overview.payments.pending_count} pending`}
+                  label="Active Subscriptions"
+                  value={overview.subscriptions?.active ?? 0}
+                  sub={`${overview.subscriptions?.trial ?? 0} trial`}
                 />
                 <StatCard
-                  label="Onboarding Revenue"
+                  label="Platform Revenue"
                   value={formatInr(overview.payments.total_revenue_inr)}
-                  sub={`Standard fee: ${formatInr(overview.payments.standard_fee_inr)} one-time`}
+                  sub={`${overview.payments.paid_count} paid · ${overview.payments.pending_count} pending`}
                   accent
                 />
               </div>
+
+              <SuperAdminAnalyticsCharts
+                cafes={overview.cafes}
+                subscriptions={overview.subscriptions}
+                growth={overview.growth}
+              />
 
               <div className="grid gap-6 lg:grid-cols-2">
                 <div className="rounded-2xl border border-border bg-card p-5">
@@ -537,7 +569,7 @@ export default function SuperAdminPage() {
 
                     <div className="mt-3 space-y-1 text-xs text-muted-foreground">
                       <p>Owner: {cafe.owner_email || 'Not assigned'}</p>
-                      <p>Currency: {cafe.currency || 'INR'}</p>
+                      <p>Staff accounts: {cafe.staff_count ?? 0}</p>
                       <p>
                         Onboarding Fee:{' '}
                         <span className="font-semibold capitalize text-foreground">
@@ -547,6 +579,9 @@ export default function SuperAdminPage() {
                     </div>
 
                     <div className="mt-4 flex flex-wrap gap-2 pt-3 border-t border-border/60">
+                      <Button variant="outline" size="sm" onClick={() => setSelectedCafe(cafe)}>
+                        Details
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"
@@ -585,109 +620,21 @@ export default function SuperAdminPage() {
             </div>
           )}
 
-          {tab === 'payments' && (
-            <div className="space-y-4">
-              {paymentSummary && (
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <StatCard label="Paid Cafes" value={paymentSummary.paid_cafes} accent />
-                  <StatCard label="Pending Payments" value={paymentSummary.pending_payments} />
-                  <StatCard
-                    label="Total One-Time Revenue"
-                    value={formatInr(paymentSummary.total_revenue_inr)}
-                    sub="₹15,000 flat onboarding fee · No subscriptions"
-                    accent
-                  />
-                </div>
-              )}
-
-              <div className="overflow-x-auto rounded-2xl border border-border bg-card">
-                <table className="w-full text-start text-sm">
-                  <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
-                    <tr>
-                      <th className="px-4 py-3 text-start">Cafe</th>
-                      <th className="px-4 py-3 text-start">Owner</th>
-                      <th className="px-4 py-3 text-start">Amount</th>
-                      <th className="px-4 py-3 text-start">Status</th>
-                      <th className="px-4 py-3 text-start">Reference</th>
-                      <th className="px-4 py-3 text-end">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/60">
-                    {payments.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-3 font-semibold text-foreground">{p.cafe_name}</td>
-                        <td className="px-4 py-3 text-xs text-muted-foreground">
-                          {p.owner_email || p.owner_name || '—'}
-                        </td>
-                        <td className="px-4 py-3 font-mono font-semibold tabular-nums">
-                          {formatInr(p.amount)}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={cn(
-                              'rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize',
-                              STATUS_BADGE[p.status] ?? 'bg-muted',
-                            )}
-                          >
-                            {p.status}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
-                          {p.reference_id || '—'}
-                        </td>
-                        <td className="px-4 py-3 text-end">
-                          <div className="inline-flex gap-1.5">
-                            {p.status !== 'paid' && (
-                              <Button
-                                size="sm"
-                                className="bg-brand text-primary-foreground hover:bg-brand-hover"
-                                disabled={busy}
-                                onClick={() => void handlePaymentUpdate(p.id, 'paid')}
-                              >
-                                Mark Paid
-                              </Button>
-                            )}
-                            {p.status === 'pending' && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={busy}
-                                onClick={() => void handlePaymentUpdate(p.id, 'cancelled')}
-                              >
-                                Cancel
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          {tab === 'subscriptions' && (
+            <SuperAdminSubscriptionsTab
+              payments={payments}
+              paymentSummary={paymentSummary}
+              cafes={cafes}
+              busy={busy}
+              onMarkPaid={(id) => void handlePaymentUpdate(id, 'paid')}
+              onRefresh={refreshAll}
+            />
           )}
 
-          {tab === 'activity' && (
-            <div className="rounded-2xl border border-border bg-card p-5">
-              <h2 className="text-base font-bold text-foreground">Platform Audit Log</h2>
-              <div className="mt-4 divide-y divide-border/60">
-                {activity.map((entry) => (
-                  <div key={entry.id} className="flex items-center justify-between py-3 text-sm">
-                    <div>
-                      <p className="font-semibold text-foreground">{entry.action}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {entry.cafe_name ? `Cafe: ${entry.cafe_name}` : 'Platform'}
-                        {entry.details_json ? ` · ${entry.details_json}` : ''}
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-muted-foreground">
-                      {entry.created_at}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {tab === 'users' && <SuperAdminUsersAndSupportTab mode="users" />}
+          {tab === 'support' && <SuperAdminUsersAndSupportTab mode="support" />}
+
+          {tab === 'activity' && <SuperAdminAuditLogsTab activity={activity} />}
 
           {tab === 'settings' && (
             <form
@@ -869,6 +816,11 @@ export default function SuperAdminPage() {
           </form>
         </div>
       )}
+      <SuperAdminCafeDetailModal
+        cafe={selectedCafe}
+        onClose={() => setSelectedCafe(null)}
+        onUpdated={refreshAll}
+      />
     </div>
   );
 }

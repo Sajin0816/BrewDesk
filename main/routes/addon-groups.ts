@@ -9,6 +9,7 @@ import { serializeOperationFailure } from '../lib/operation-failure';
 import { adjustProductStock } from '../services/inventory';
 import { getActiveCountryPack, hasConfiguredTaxCategories } from '../services/tax';
 import { recordAudit } from '../services/audit-log';
+import { cafeIdOrNull } from '../services/tenant-context';
 
 const VALID_TAX_BEHAVIORS = ['country_default', 'inclusive', 'exclusive', 'exempt'];
 
@@ -328,11 +329,7 @@ export function wouldBreakMinSelection(
   return null;
 }
 
-router.get(
-  '/',
-  addonGroupReadRateLimit,
-  requirePermission('catalog.view'),
-  (req: Request, res: Response) => {
+router.get('/', addonGroupReadRateLimit, requirePermission('catalog.view'), (req: Request, res: Response) => {
     try {
       const db = getDatabase();
       const includeInactive =
@@ -341,11 +338,10 @@ router.get(
           (req as Request & { user?: { userId?: string } }).user?.userId || '',
           'catalog.manage',
         );
-      const groups = db
-        .prepare(`
-      SELECT * FROM addon_groups ${includeInactive ? '' : 'WHERE is_active = 1'} ORDER BY sort_order, name
-    `)
-        .all();
+      const cafeId = cafeIdOrNull();
+      const whereParts = [...(includeInactive ? [] : ['is_active = 1']), ...(cafeId ? ['cafe_id = ?'] : [])];
+      const whereSql = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
+      const groups = db.prepare(`SELECT * FROM addon_groups ${whereSql} ORDER BY sort_order, name`).all(...(cafeId ? [cafeId] : []));
 
       const groupsWithAddons = groups.map((group: any) => {
         const addons = db
@@ -486,8 +482,8 @@ router.post(
       const groupId = randomUUID();
       const { group, groupAddons } = withTxn(() => {
         db.prepare(`
-        INSERT INTO addon_groups (id, name, description, is_required, min_selection, max_selection, allow_multiple_quantities, sort_order, is_active, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO addon_groups (id, name, description, is_required, min_selection, max_selection, allow_multiple_quantities, sort_order, is_active, cafe_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
           groupId,
           groupName,
@@ -498,6 +494,7 @@ router.post(
           normalizeBoolean(allow_multiple_quantities, false) ? 1 : 0,
           order,
           normalizeBoolean(is_active, true) ? 1 : 0,
+          cafeIdOrNull(),
           now(),
           now(),
         );

@@ -181,6 +181,7 @@ export function getPostgresSchemaDDL(): string[] {
       name TEXT NOT NULL,
       description TEXT,
       price NUMERIC(12,2) NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
       deleted_at TIMESTAMPTZ
     );`,
@@ -237,8 +238,6 @@ export function getPostgresSchemaDDL(): string[] {
       ON products (cafe_id, deleted_at, is_active, sort_order);`,
     `CREATE INDEX IF NOT EXISTS idx_categories_cafe_active
       ON categories (cafe_id, deleted_at, is_active, sort_order);`,
-    `CREATE INDEX IF NOT EXISTS idx_channel_orders_cafe_status_received
-      ON channel_orders (cafe_id, status, received_at DESC);`,
     `CREATE TABLE IF NOT EXISTS channel_orders (
       id TEXT PRIMARY KEY,
       cafe_id TEXT NOT NULL REFERENCES cafes(id) ON DELETE CASCADE,
@@ -248,6 +247,8 @@ export function getPostgresSchemaDDL(): string[] {
       received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       decided_at TIMESTAMPTZ
     );`,
+    `CREATE INDEX IF NOT EXISTS idx_channel_orders_cafe_status_received
+      ON channel_orders (cafe_id, status, received_at DESC);`,
     `CREATE TABLE IF NOT EXISTS support_access_requests (
       id TEXT PRIMARY KEY,
       cafe_id TEXT NOT NULL REFERENCES cafes(id) ON DELETE CASCADE,

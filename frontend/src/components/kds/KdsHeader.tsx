@@ -8,6 +8,7 @@ import type { KdsViewMode } from '@/hooks/useKdsView';
 import { persistKdsThemeOverride } from '@/lib/i18n/server-language';
 import { useThemeMode, type ThemeMode } from '@/store/theme';
 import { TourHelpButton } from '@/components/tour/TourHelpButton';
+import { useCafeIdentity } from '@/lib/cafe-theme';
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 
@@ -74,14 +75,27 @@ export function KdsHeader({
   const systemDark = useSyncExternalStore(subscribe, getSystemDarkSnapshot, getSystemDarkSnapshot);
   const isDark = mode === 'dark' ? true : mode === 'light' ? false : systemDark;
   const themeLabel = `${tSettings('themeTitle')}: ${isDark ? tSettings('themeLight') : tSettings('themeDark')}`;
+  const cafeIdentity = useCafeIdentity();
 
   return (
     <div data-tour="kds-header" className="shrink-0 mb-4">
       <div className="flex items-center gap-3 mb-3">
-        <ChefHat size={24} className="text-brand dark:text-indigo-300" />
+        {cafeIdentity?.logoUrl ? (
+          <img
+            src={cafeIdentity.logoUrl}
+            alt={cafeIdentity.name || t('title')}
+            className="size-9 rounded-lg object-cover border border-border bg-card"
+          />
+        ) : (
+          <div className="flex size-9 items-center justify-center rounded-lg bg-brand/15 text-brand">
+            <ChefHat size={20} />
+          </div>
+        )}
         <div>
-          <h1 className="text-xl font-bold text-foreground">{t('title')}</h1>
-          <p className="text-xs text-slate-700 dark:text-slate-300">
+          <h1 className="text-xl font-bold text-foreground">
+            {cafeIdentity?.name ? `${cafeIdentity.name} · ${t('title')}` : t('title')}
+          </h1>
+          <p className="text-xs text-muted-foreground">
             {userName} ({userRole})
           </p>
         </div>

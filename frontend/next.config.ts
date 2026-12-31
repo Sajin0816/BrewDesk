@@ -45,14 +45,37 @@ const nextConfig: NextConfig = {
     unoptimized: isDesktop,
   },
 
-  // In browser/Next.js dev mode, proxy /api/* to the Express backend on :3001.
+  // In browser/Next.js dev or hosted cloud mode, proxy /api/* to the Express backend
+  // and map multi-tenant /c/:slug/* & /menu/:slug/* routes to their pages.
   ...(!isDesktop
     ? {
         async rewrites() {
+          const backendOrigin =
+            process.env.BACKEND_API_ORIGIN?.trim().replace(/\/+$/, '') || 'http://127.0.0.1:3001';
           return [
             {
               source: '/api/:path*',
-              destination: 'http://127.0.0.1:3001/api/:path*',
+              destination: `${backendOrigin}/api/:path*`,
+            },
+            {
+              source: '/c/:slug/menu',
+              destination: '/menu',
+            },
+            {
+              source: '/c/:slug/menu/:rest*',
+              destination: '/menu',
+            },
+            {
+              source: '/menu/:slug',
+              destination: '/menu',
+            },
+            {
+              source: '/menu/:slug/table/:tableId',
+              destination: '/menu',
+            },
+            {
+              source: '/c/:slug/login',
+              destination: '/auth/login',
             },
           ];
         },

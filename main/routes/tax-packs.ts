@@ -3,6 +3,12 @@ import { randomUUID, createHash, type KeyLike } from 'crypto';
 import { isDeepStrictEqual } from 'util';
 import Decimal from 'decimal.js';
 import { getDatabase, getSettingValue, now, upsertSettings, withTxn } from '../db';
+import { cafeIdOrNull } from '../services/tenant-context';
+
+function cafeFilter(alias = ''): { clause: string; params: string[] } {
+  const cid = cafeIdOrNull();
+  return cid ? { clause: ` AND ${alias ? `${alias}.` : ''}cafe_id = ?`, params: [cid] } : { clause: '', params: [] };
+}
 import { requirePermission } from '../services/authorization';
 import { applyPayableRounding, TaxEngine } from '../services/tax-engine';
 import { resolveTaxIdFormat } from '../services/tax';
@@ -377,17 +383,10 @@ function assertOverrideTargetAvailable(
   entityId: string | null,
   excludingId?: string,
 ): void {
+  const cf = cafeFilter();
   const duplicate = getDatabase()
-    .prepare(`
-    SELECT id FROM tax_overrides
-    WHERE pack_version_id = ?
-      AND entity_type = ?
-      AND entity_id IS ?
-      AND field_name = 'tax_category_id'
-      AND (? IS NULL OR id != ?)
-    LIMIT 1
-  `)
-    .get(packVersionId, entityType, entityId, excludingId || null, excludingId || null);
+    .prepare(`SELECT id FROM tax_overrides WHERE pack_version_id = ? AND entity_type = ? AND entity_id IS ? AND field_name = 'tax_category_id' AND (? IS NULL OR id != ?)${cf.clause} LIMIT 1`)
+    .get(packVersionId, entityType, entityId, excludingId || null, excludingId || null, ...cf.params);
   if (duplicate) {
     throw Object.assign(new Error('An override already exists for this target'), {
       statusCode: 409,
@@ -1710,25 +1709,12 @@ router.post('/overrides', requirePermission('tax-packs.manage'), (req: Request, 
       req.body.category_id,
     );
     const id = randomUUID();
+    const cafeId = cafeIdOrNull();
     withTxn(() => {
       assertOverrideTargetAvailable(active.version.id, target.entityType, target.entityId);
       getDatabase()
-        .prepare(`
-        INSERT INTO tax_overrides (
-          id, pack_version_id, entity_type, entity_id, field_name, value_json,
-          created_by_user_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'tax_category_id', ?, ?, ?, ?)
-      `)
-        .run(
-          id,
-          active.version.id,
-          target.entityType,
-          target.entityId,
-          JSON.stringify({ categoryId: target.categoryId }),
-          actorUserId(req),
-          now(),
-          now(),
-        );
+        .prepare(`INSERT INTO tax_overrides (id, pack_version_id, entity_type, entity_id, field_name, value_json, cafe_id, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'tax_category_id', ?, ?, ?, ?, ?)`)
+        .run(id, active.version.id, target.entityType, target.entityId, JSON.stringify({ categoryId: target.categoryId }), cafeId, actorUserId(req), now(), now());
       audit('create_override', actorUserId(req), active.pack.id, active.version.id, id, {
         entityType: target.entityType,
         entityId: target.entityId,
@@ -1759,9 +1745,10 @@ router.put(
   (req: Request, res: Response) => {
     try {
       const db = getDatabase();
+      const cf = cafeFilter();
       const existing = db
-        .prepare('SELECT * FROM tax_overrides WHERE id = ?')
-        .get(req.params.overrideId) as any;
+        .prepare(`SELECT * FROM tax_overrides WHERE id = ?${cf.clause}`)
+        .get(req.params.overrideId, ...cf.params) as any;
       if (!existing) return res.status(404).json({ error: 'Override not found' });
       const pack = db
         .prepare(`
@@ -1835,14 +1822,15 @@ router.delete(
   (req: Request, res: Response) => {
     try {
       const db = getDatabase();
+      const cf = cafeFilter('override');
       const existing = db
         .prepare(`
       SELECT override.*, pack.id AS pack_id
       FROM tax_overrides AS override
       JOIN country_packs AS pack ON pack.active_version_id = override.pack_version_id
-      WHERE override.id = ?
+      WHERE override.id = ?${cf.clause}
     `)
-        .get(req.params.overrideId) as any;
+        .get(req.params.overrideId, ...cf.params) as any;
       if (!existing) return res.status(404).json({ error: 'Override not found' });
       withTxn(() => {
         db.prepare('DELETE FROM tax_overrides WHERE id = ?').run(existing.id);
@@ -2042,6 +2030,7 @@ router.get('/:packId', requirePermission('tax-packs.view-test'), (req: Request, 
             definition: parseJson(row.definition_json, {}),
           }))
       : [];
+    const cfOverride = cafeFilter('override');
     const overrides = activeVersion
       ? db
           .prepare(`
@@ -2053,10 +2042,10 @@ router.get('/:packId', requirePermission('tax-packs.view-test'), (req: Request, 
         END AS entity_name
       FROM tax_overrides AS override
       LEFT JOIN users AS user ON user.id = override.created_by_user_id
-      WHERE override.pack_version_id = ?
+      WHERE override.pack_version_id = ?${cfOverride.clause}
       ORDER BY override.updated_at DESC
     `)
-          .all(activeVersion.id)
+          .all(activeVersion.id, ...cfOverride.params)
           .map((row: any) => ({
             ...row,
             value: parseJson(row.value_json, null),

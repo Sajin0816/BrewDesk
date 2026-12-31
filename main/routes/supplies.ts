@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { getDatabase, withTxn } from '../db';
-import { requirePermission } from '../services/authorization';
+import { requireAnyPermission, requirePermission } from '../services/authorization';
 import {
   MANUAL_MOVEMENT_TYPES,
   SupplyServiceError,
@@ -95,7 +95,7 @@ function captureSupplyDeleteBlocked(): void {
   }
 }
 
-router.get('/', requirePermission('supplies.manage'), (req: Request, res: Response) => {
+router.get('/', requireAnyPermission('supplies.manage', 'inventory.view'), (req: Request, res: Response) => {
   try {
     const db = getDatabase();
     const includeInactive =

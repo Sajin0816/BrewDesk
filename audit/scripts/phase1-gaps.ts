@@ -207,6 +207,15 @@ async function run() {
     orderWithBStation: bodyOrderItemStation.status,
   }));
 
+  // Assertions enforcing secure multi-tenant behavior (BD-006..BD-011)
+  for (const row of scanResults) {
+    assert.deepEqual(row.leaked, [], `Cross-tenant leak on ${row.ep}: ${row.leaked.join(',')}`);
+  }
+  assert.ok([400, 404].includes(bd006Ord.status), `BD-006: expected 400/404 for cross-tenant product_id, got ${bd006Ord.status}`);
+  assert.equal(stockAfter, stockBefore, `BD-006: Cafe B stock changed (${stockBefore} -> ${stockAfter})`);
+  assert.ok([400, 404].includes(bodyProdWithBCat.status), `BD-010: expected 400/404 for cross-tenant category/addon_group, got ${bodyProdWithBCat.status}`);
+  assert.ok([400, 404].includes(bodyOrderItemStation.status), `BD-011: expected 400/404 for cross-tenant kitchen_station_id, got ${bodyOrderItemStation.status}`);
+
   closeDatabase();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

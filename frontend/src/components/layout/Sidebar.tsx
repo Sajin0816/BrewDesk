@@ -15,7 +15,6 @@ import {
   Settings,
   LogOut,
   ChefHat,
-  UserCircle,
   MessageCircle,
   LifeBuoy,
   ChevronUp,
@@ -68,6 +67,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useCafeIdentity } from '@/lib/cafe-theme';
+import { ROLE_LABEL_KEYS } from '@/lib/i18n-enums';
 import {
   Sidebar,
   SidebarContent,
@@ -79,6 +80,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  SidebarTrigger,
   useSidebar,
 } from '@/components/ui/sidebar';
 
@@ -96,21 +98,60 @@ interface NavItem {
   superAdminOnly?: boolean;
 }
 
-const CAFE_OWNER_HREFS = new Set([
-  '/dashboard',
-  '/orders',
-  '/products',
-  '/qr-codes',
-  '/my-reports',
-  '/cafe-branding',
-]);
-
 // null = show for all business types
 const ALL_NAV_ITEMS: NavItem[] = [
   {
     href: '/super-admin',
-    label: 'Super Admin',
+    label: 'Platform Overview',
     icon: ShieldCheck,
+    permission: 'dashboard.view',
+    businessTypes: null,
+    superAdminOnly: true,
+  },
+  {
+    href: '/super-admin?tab=cafes',
+    label: 'Cafe Management',
+    icon: Layers,
+    permission: 'dashboard.view',
+    businessTypes: null,
+    superAdminOnly: true,
+  },
+  {
+    href: '/super-admin?tab=subscriptions',
+    label: 'Subscriptions',
+    icon: Receipt,
+    permission: 'dashboard.view',
+    businessTypes: null,
+    superAdminOnly: true,
+  },
+  {
+    href: '/super-admin?tab=users',
+    label: 'Platform Users',
+    icon: UserCog,
+    permission: 'dashboard.view',
+    businessTypes: null,
+    superAdminOnly: true,
+  },
+  {
+    href: '/super-admin?tab=support',
+    label: 'Support & Access',
+    icon: KeyRound,
+    permission: 'dashboard.view',
+    businessTypes: null,
+    superAdminOnly: true,
+  },
+  {
+    href: '/super-admin?tab=activity',
+    label: 'Audit Logs',
+    icon: ScrollText,
+    permission: 'dashboard.view',
+    businessTypes: null,
+    superAdminOnly: true,
+  },
+  {
+    href: '/super-admin?tab=settings',
+    label: 'Platform Settings',
+    icon: Settings,
     permission: 'dashboard.view',
     businessTypes: null,
     superAdminOnly: true,
@@ -236,6 +277,13 @@ const ALL_NAV_ITEMS: NavItem[] = [
     businessTypes: null,
   },
   {
+    href: '/kds',
+    label: 'Kitchen Display',
+    icon: ChefHat,
+    permission: 'kitchen.use',
+    businessTypes: ['restaurant'],
+  },
+  {
     href: '/settings?tab=kds',
     labelKey: 'kds',
     icon: ChefHat,
@@ -268,6 +316,13 @@ const ALL_NAV_ITEMS: NavItem[] = [
 export default function AppSidebar() {
   const pathname = usePathname();
   const { user, currentTenant, logout, lock } = useAuthStore();
+  const cafeIdentity = useCafeIdentity();
+  const cafeName = cafeIdentity?.name || currentTenant?.business_name || APP_BRANDING.appName;
+  const cafeLogoUrl = cafeIdentity?.logoUrl || null;
+  const roleKey =
+    currentTenant?.role && currentTenant.role in ROLE_LABEL_KEYS
+      ? ROLE_LABEL_KEYS[currentTenant.role as keyof typeof ROLE_LABEL_KEYS]
+      : null;
   const { tablesRequired, kdsEnabled, whatsappEnabled, setKdsEnabled, setWhatsappEnabled } =
     usePosSettingsStore();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -292,6 +347,7 @@ export default function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const tSettings = useTranslations('settings');
+  const tStaff = useTranslations('staff');
   const tTour = useTranslations('tour');
   const demo = useSyncExternalStore(subscribeDemoMode, isDemoMode, () => false);
   const { mode: themeMode, cycle: cycleThemeMode } = useThemeModeToggle();
@@ -359,11 +415,11 @@ export default function AppSidebar() {
   );
   const navItems = ALL_NAV_ITEMS.filter((item) => {
     if (item.superAdminOnly && !isSuperAdmin) return false;
-    if (!isSuperAdmin && !CAFE_OWNER_HREFS.has(item.href)) return false;
+    if (isSuperAdmin && !item.superAdminOnly) return false;
     if (item.href === '/tables' && !tablesRequired) return false;
     if (item.href === '/drive-through' && !driveThrough.enabled) return false;
-    // Hide KDS settings navigation when KDS is disabled.
-    if (item.href === '/settings?tab=kds' && !kdsEnabled) return false;
+    // Hide KDS navigation when KDS is disabled.
+    if ((item.href === '/settings?tab=kds' || item.href === '/kds') && !kdsEnabled) return false;
     // WhatsApp integration not enabled on this tenant → hide the nav entry.
     if (item.href === '/whatsapp' && !whatsappEnabled) return false;
     if (item.href === '/agent-requests' && !agentsEnabled) return false;
@@ -431,21 +487,38 @@ export default function AppSidebar() {
 
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader>
+      <SidebarHeader className="border-b border-sidebar-border/70 pb-3">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild>
-              <Link href={homeHref}>
-                <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground font-semibold">
-                  {(currentTenant?.business_name || APP_BRANDING.appName).charAt(0).toUpperCase()}
-                </div>
-                <div className="flex flex-col gap-0.5 min-w-0 leading-none">
-                  <span className="font-semibold truncate">
-                    {currentTenant?.business_name || APP_BRANDING.appName}
-                  </span>
-                </div>
-              </Link>
-            </SidebarMenuButton>
+            <div className="flex items-center gap-1.5">
+              <SidebarMenuButton size="lg" asChild className="flex-1 min-w-0">
+                <Link href={homeHref}>
+                  {cafeLogoUrl ? (
+                    <img
+                      src={cafeLogoUrl}
+                      alt={cafeName}
+                      className="size-8 shrink-0 rounded-lg object-cover border border-sidebar-border bg-card"
+                    />
+                  ) : (
+                    <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground font-bold shadow-xs">
+                      {cafeName.charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-0.5 min-w-0 leading-none">
+                    <span className="font-semibold text-sm truncate text-sidebar-foreground">
+                      {cafeName}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground truncate">
+                      {APP_BRANDING.appName}
+                    </span>
+                  </div>
+                </Link>
+              </SidebarMenuButton>
+              <SidebarTrigger
+                className="hidden md:inline-flex size-7 shrink-0 text-muted-foreground hover:text-sidebar-foreground group-data-[collapsible=icon]:hidden"
+                aria-label="Toggle sidebar"
+              />
+            </div>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
@@ -549,13 +622,24 @@ export default function AppSidebar() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <SidebarMenuButton
-                  className="rounded-xl border-0 bg-sidebar-accent/60 hover:bg-sidebar-accent hover:shadow-xs data-[state=open]:bg-sidebar-accent/90 transition-all h-9 px-3 font-normal group-data-[collapsible=icon]:h-8! group-data-[collapsible=icon]:p-2! group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:rounded-lg"
+                  className="rounded-xl border border-sidebar-border/80 bg-card/80 hover:bg-sidebar-accent hover:shadow-xs data-[state=open]:bg-sidebar-accent/90 transition-all h-11 px-2.5 font-normal group-data-[collapsible=icon]:h-8! group-data-[collapsible=icon]:p-2! group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:rounded-lg"
                   tooltip={user?.name || user?.email || t('user')}
                 >
-                  <UserCircle className="size-4 shrink-0 text-sidebar-primary" />
-                  <span className="font-medium text-sm truncate group-data-[collapsible=icon]:hidden text-sidebar-foreground">
-                    {user?.name || user?.email || t('user')}
-                  </span>
+                  <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-sidebar-primary/15 text-sidebar-primary text-xs font-bold">
+                    {(user?.name || user?.email || 'U').charAt(0).toUpperCase()}
+                  </div>
+                  <div className="flex min-w-0 flex-1 flex-col text-start leading-tight group-data-[collapsible=icon]:hidden">
+                    <span className="font-medium text-xs truncate text-sidebar-foreground">
+                      {user?.name || user?.email || t('user')}
+                    </span>
+                    <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground truncate">
+                      {isSuperAdmin
+                        ? 'Super Admin'
+                        : roleKey
+                          ? tStaff(roleKey)
+                          : currentTenant?.role || t('user')}
+                    </span>
+                  </div>
                   <ChevronUp className="ms-auto size-4 shrink-0 text-muted-foreground group-data-[collapsible=icon]:hidden transition-transform duration-200 group-data-[state=open]:rotate-180" />
                 </SidebarMenuButton>
               </DropdownMenuTrigger>

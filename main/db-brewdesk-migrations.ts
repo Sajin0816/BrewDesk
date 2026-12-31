@@ -739,5 +739,42 @@ export function brewdeskMigration171(getDb: () => Database.Database) {
         );
       },
     },
+    {
+      version: 178,
+      name: 'tenant_scope_settings_and_tax_overrides',
+      up: () => {
+        const db = getDb();
+        const taxOverridesExists = db
+          .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tax_overrides'`)
+          .get();
+        if (taxOverridesExists && !columnExists(db, 'tax_overrides', 'cafe_id')) {
+          db.exec('ALTER TABLE tax_overrides ADD COLUMN cafe_id TEXT REFERENCES cafes(id) ON DELETE CASCADE');
+        }
+        if (taxOverridesExists) {
+          db.exec('CREATE INDEX IF NOT EXISTS idx_tax_overrides_cafe_id ON tax_overrides(cafe_id)');
+          db.prepare(
+            `UPDATE tax_overrides
+                SET cafe_id = 'default-cafe'
+              WHERE cafe_id IS NULL
+                AND EXISTS (SELECT 1 FROM cafes WHERE id = 'default-cafe')`,
+          ).run();
+        }
+        const cafeSettingsExists = db
+          .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cafe_settings'`)
+          .get();
+        if (cafeSettingsExists) {
+          db.prepare(
+            `INSERT OR IGNORE INTO cafe_settings (cafe_id, key, value, updated_at)
+             SELECT 'default-cafe', key, value, updated_at
+               FROM settings
+              WHERE EXISTS (SELECT 1 FROM cafes WHERE id = 'default-cafe')
+                AND key NOT IN (
+                  'cloud_server_url', 'cloud_connected', 'cloud_registration_status',
+                  'setup_completed', 'telemetry_scope'
+                )`,
+          ).run();
+        }
+      },
+    },
   ];
 }
